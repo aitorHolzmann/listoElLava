@@ -1,0 +1,29 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - errcheck
+    - errorlint
+    - govet
+    - ineffassign
+    - misspell
+    - nilerr
+    - sqlclosecheck
+    - staticcheck
+    - unused
+  exclusions:
+    generated: lax
+    paths:
+      - "_templ\\.go$"
+      - "^internal/db/.*\\.sql\\.go$"
+      - "^internal/db/(db|models|querier)\\.go$"
+    rules:
+      - path: "_test\\.go$"
+        linters:
+          - errcheck
+          - bodyclose

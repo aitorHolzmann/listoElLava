@@ -1,4 +1,4 @@
-.PHONY: up down reset-db shell logs generate migrate-up migrate-down migrate-status vet test test-short check-gen build run
+.PHONY: up down reset-db shell logs generate migrate-up migrate-down migrate-status lint vet test test-short check-gen build ci run
 
 export HOST_UID := $(shell id -u)
 export HOST_GID := $(shell id -g)
@@ -36,6 +36,9 @@ migrate-down: up
 migrate-status: up
 	$(EXEC) go tool goose -dir migrations postgres "$(DB_URL)" status
 
+lint: up
+	$(EXEC) golangci-lint run ./...
+
 vet: up
 	$(EXEC) go vet ./...
 
@@ -52,6 +55,8 @@ check-gen: up
 
 build: up
 	$(EXEC) go build -o /tmp/listoellava ./cmd/listoellava
+
+ci: check-gen lint vet test build
 
 run: up migrate-up
 	$(EXEC) go run ./cmd/listoellava
