@@ -7,11 +7,15 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 	_ "time/tzdata"
 
+	"github.com/aitorHolzmann/listoElLava/internal/db"
+	"github.com/aitorHolzmann/listoElLava/internal/domain"
 	"github.com/aitorHolzmann/listoElLava/internal/handlers"
+	"github.com/aitorHolzmann/listoElLava/internal/service"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -43,6 +47,12 @@ func run(logger *slog.Logger) error {
 		return errors.New("DATABASE_URL is required")
 	}
 
+	defaultPhonePrefix := strings.TrimSpace(os.Getenv("DEFAULT_PHONE_PREFIX"))
+	if defaultPhonePrefix == "" {
+		defaultPhonePrefix = domain.DefaultPhonePrefix
+	}
+	secureCookies := !strings.EqualFold(strings.TrimSpace(os.Getenv("SECURE_COOKIES")), "false")
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -52,9 +62,29 @@ func run(logger *slog.Logger) error {
 	}
 	defer pool.Close()
 
+	store := db.NewStore(pool)
+	authSvc := service.NewAuthService(store, time.Now, defaultPhonePrefix)
+	adminUserSvc := service.NewAdminUserService(store, time.Now, defaultPhonePrefix)
+
+	if err := authSvc.BootstrapAdmin(
+		ctx,
+		os.Getenv("BOOTSTRAP_ADMIN_EMAIL"),
+		os.Getenv("BOOTSTRAP_ADMIN_PASSWORD"),
+	); err != nil {
+		return err
+	}
+
+	router := handlers.NewRouter(handlers.RouterDeps{
+		Logger:        logger,
+		Pinger:        pool,
+		Auth:          authSvc,
+		AdminUsers:    adminUserSvc,
+		SecureCookies: secureCookies,
+	})
+
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           handlers.NewMux(logger, pool),
+		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,
