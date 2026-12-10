@@ -27,6 +27,7 @@ templ Layout(title string, viewer *domain.User, unreadCount int64) {
 		<head>
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<link rel="icon" href="data:,"/>
 			<title>{ title }</title>
 			<script src="https://cdn.jsdelivr.net/npm/htmx.org@2.0.4/dist/htmx.min.js" defer></script>
 			<script src="/static/timer.js" defer></script>

@@ -29,7 +29,10 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
-      PORT: ${PORT:-8080}
+      # Keep container listener fixed on 8080 so host ${PORT:-8080}:8080 always matches.
+      PORT: "8080"
+      # Set SECURE_COOKIES=false only for local HTTP development; default true requires HTTPS.
+      SECURE_COOKIES: ${SECURE_COOKIES:-true}
       TZ: ${TZ:-America/Argentina/Buenos_Aires}
       DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-lavadero}:${POSTGRES_PASSWORD:-lavadero}@db:5432/${POSTGRES_DB:-lavadero}?sslmode=disable}
       TESTCONTAINERS_HOST_OVERRIDE: host.docker.internal

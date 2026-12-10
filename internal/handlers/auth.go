@@ -88,6 +88,11 @@ func (h *authHandler) postLogout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	h.clearSessionCookie(w)
+	redirectAfterAuth(w, r, "/login")
+}
+
+func (h *authHandler) clearSessionCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     SessionCookieName,
 		Value:    "",
@@ -97,7 +102,6 @@ func (h *authHandler) postLogout(w http.ResponseWriter, r *http.Request) {
 		Secure:   h.secureCookies,
 		MaxAge:   -1,
 	})
-	redirectAfterAuth(w, r, "/login")
 }
 
 func (h *authHandler) getProfile(w http.ResponseWriter, r *http.Request) {
@@ -186,11 +190,8 @@ func (h *authHandler) postProfilePassword(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	renderComponent(w, h.logger, r, http.StatusOK, views.ProfilePage(views.ProfilePageProps{
-		User:        user,
-		UnreadCount: unread,
-		Notice:      "Contraseña actualizada.",
-	}))
+	h.clearSessionCookie(w)
+	redirectAfterAuth(w, r, "/login")
 }
 
 func unreadCountFor(ctx context.Context, logger *slog.Logger, r *http.Request, svc *service.NotificationService, viewer *domain.User) int64 {
@@ -209,6 +210,10 @@ func unreadCountFor(ctx context.Context, logger *slog.Logger, r *http.Request, s
 }
 
 func renderComponent(w http.ResponseWriter, logger *slog.Logger, r *http.Request, status int, comp templ.Component) {
+	if _, ok := UserFromContext(r.Context()); ok {
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Vary", "Cookie")
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	if err := comp.Render(r.Context(), w); err != nil {
