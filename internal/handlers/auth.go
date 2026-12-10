@@ -1,0 +1,196 @@
+package handlers
+
+import (
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"github.com/a-h/templ"
+	"github.com/aitorHolzmann/listoElLava/internal/domain"
+	"github.com/aitorHolzmann/listoElLava/internal/service"
+	"github.com/aitorHolzmann/listoElLava/internal/views"
+)
+
+const sessionCookieMaxAgeSeconds = 30 * 24 * 3600
+
+type authHandler struct {
+	logger        *slog.Logger
+	auth          *service.AuthService
+	secureCookies bool
+}
+
+func (h *authHandler) getLogin(w http.ResponseWriter, r *http.Request) {
+	if _, ok := UserFromContext(r.Context()); ok {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	renderComponent(w, h.logger, r, http.StatusOK, views.LoginPage(views.LoginPageProps{}))
+}
+
+func (h *authHandler) postLogin(w http.ResponseWriter, r *http.Request) {
+	if !parseFormWithLimit(w, r) {
+		return
+	}
+	if h.auth == nil {
+		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		return
+	}
+
+	email := r.FormValue("email")
+	password := r.FormValue("password")
+
+	_, rawToken, err := h.auth.Login(r.Context(), email, password)
+	if err != nil {
+		switch {
+		case errors.Is(err, domain.ErrInvalidCredentials):
+			renderComponent(w, h.logger, r, http.StatusUnauthorized, views.LoginPage(views.LoginPageProps{
+				Error: "Email o contraseña inválidos.",
+			}))
+		case errors.Is(err, domain.ErrUserInactive):
+			renderComponent(w, h.logger, r, http.StatusForbidden, views.LoginPage(views.LoginPageProps{
+				Error: "Tu cuenta está inactiva. Contactá al administrador.",
+			}))
+		default:
+			h.logger.ErrorContext(r.Context(), "login failed",
+				slog.String("request_id", RequestIDFromContext(r.Context())),
+				slog.String("error", err.Error()),
+			)
+			renderComponent(w, h.logger, r, http.StatusInternalServerError, views.LoginPage(views.LoginPageProps{
+				Error: "No se pudo iniciar sesión.",
+			}))
+		}
+		return
+	}
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     SessionCookieName,
+		Value:    rawToken,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   h.secureCookies,
+		MaxAge:   sessionCookieMaxAgeSeconds,
+	})
+	redirectAfterAuth(w, r, "/")
+}
+
+func (h *authHandler) postLogout(w http.ResponseWriter, r *http.Request) {
+	if h.auth != nil {
+		if cookie, err := r.Cookie(SessionCookieName); err == nil && cookie.Value != "" {
+			if logoutErr := h.auth.Logout(r.Context(), cookie.Value); logoutErr != nil {
+				h.logger.ErrorContext(r.Context(), "logout delete session failed",
+					slog.String("request_id", RequestIDFromContext(r.Context())),
+					slog.String("error", logoutErr.Error()),
+				)
+			}
+		}
+	}
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     SessionCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   h.secureCookies,
+		MaxAge:   -1,
+	})
+	redirectAfterAuth(w, r, "/login")
+}
+
+func (h *authHandler) getProfile(w http.ResponseWriter, r *http.Request) {
+	user, _ := UserFromContext(r.Context())
+	renderComponent(w, h.logger, r, http.StatusOK, views.ProfilePage(views.ProfilePageProps{User: user}))
+}
+
+func (h *authHandler) postProfile(w http.ResponseWriter, r *http.Request) {
+	if !parseFormWithLimit(w, r) {
+		return
+	}
+	if h.auth == nil {
+		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	user, _ := UserFromContext(r.Context())
+
+	updated, err := h.auth.UpdateProfile(r.Context(), user.ID, r.FormValue("name"), r.FormValue("phone"))
+	if err != nil {
+		status := http.StatusInternalServerError
+		msg := "No se pudo actualizar el perfil."
+		if errors.Is(err, domain.ErrValidation) {
+			status = http.StatusUnprocessableEntity
+			msg = "El nombre es obligatorio."
+		} else {
+			h.logger.ErrorContext(r.Context(), "update profile failed",
+				slog.String("request_id", RequestIDFromContext(r.Context())),
+				slog.String("error", err.Error()),
+			)
+		}
+		renderComponent(w, h.logger, r, status, views.ProfilePage(views.ProfilePageProps{
+			User:  user,
+			Error: msg,
+		}))
+		return
+	}
+
+	renderComponent(w, h.logger, r, http.StatusOK, views.ProfilePage(views.ProfilePageProps{
+		User:   updated,
+		Notice: "Perfil actualizado.",
+	}))
+}
+
+func (h *authHandler) postProfilePassword(w http.ResponseWriter, r *http.Request) {
+	if !parseFormWithLimit(w, r) {
+		return
+	}
+	if h.auth == nil {
+		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	user, _ := UserFromContext(r.Context())
+
+	err := h.auth.ChangePassword(
+		r.Context(),
+		user.ID,
+		r.FormValue("current_password"),
+		r.FormValue("new_password"),
+	)
+	if err != nil {
+		status := http.StatusInternalServerError
+		msg := "No se pudo cambiar la contraseña."
+		switch {
+		case errors.Is(err, domain.ErrInvalidCredentials):
+			status = http.StatusUnauthorized
+			msg = "La contraseña actual es incorrecta."
+		case errors.Is(err, domain.ErrValidation):
+			status = http.StatusUnprocessableEntity
+			msg = "La nueva contraseña debe tener al menos 6 caracteres."
+		default:
+			h.logger.ErrorContext(r.Context(), "change password failed",
+				slog.String("request_id", RequestIDFromContext(r.Context())),
+				slog.String("error", err.Error()),
+			)
+		}
+		renderComponent(w, h.logger, r, status, views.ProfilePage(views.ProfilePageProps{
+			User:  user,
+			Error: msg,
+		}))
+		return
+	}
+
+	renderComponent(w, h.logger, r, http.StatusOK, views.ProfilePage(views.ProfilePageProps{
+		User:   user,
+		Notice: "Contraseña actualizada.",
+	}))
+}
+
+func renderComponent(w http.ResponseWriter, logger *slog.Logger, r *http.Request, status int, comp templ.Component) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	if err := comp.Render(r.Context(), w); err != nil {
+		logger.ErrorContext(r.Context(), "render templ component failed",
+			slog.String("request_id", RequestIDFromContext(r.Context())),
+			slog.String("error", err.Error()),
+		)
+	}
+}
