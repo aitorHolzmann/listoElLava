@@ -1,0 +1,18 @@
+# Gentleman Guardian Angel (gga) project configuration
+# Inherits PROVIDER from ~/.config/gga/config (or GGA_PROVIDER) unless overridden here.
+# PROVIDER="claude"
+
+# Review hand-written Go, templ, and SQL files only
+FILE_PATTERNS="*.go,*.templ,*.sql"
+
+# Skip generated templ/sqlc artifacts to avoid wasting tokens
+EXCLUDE_PATTERNS="*_templ.go,*.sql.go,internal/db/models.go,internal/db/db.go,internal/db/querier.go"
+
+# Project rules file
+RULES_FILE="AGENTS.md"
+
+# Fail on ambiguous AI response
+STRICT_MODE="true"
+
+# Max seconds to wait for AI response
+TIMEOUT="300"

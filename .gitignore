@@ -10,3 +10,5 @@ coverage.out
 
 # Editor / OS
 .DS_Store
+# Local AI runtime state
+.atl/
