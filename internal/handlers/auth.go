@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -16,12 +17,13 @@ const sessionCookieMaxAgeSeconds = 30 * 24 * 3600
 type authHandler struct {
 	logger        *slog.Logger
 	auth          *service.AuthService
+	notifications *service.NotificationService
 	secureCookies bool
 }
 
 func (h *authHandler) getLogin(w http.ResponseWriter, r *http.Request) {
 	if _, ok := UserFromContext(r.Context()); ok {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		redirectAfterAuth(w, r, "/")
 		return
 	}
 	renderComponent(w, h.logger, r, http.StatusOK, views.LoginPage(views.LoginPageProps{}))
@@ -100,7 +102,8 @@ func (h *authHandler) postLogout(w http.ResponseWriter, r *http.Request) {
 
 func (h *authHandler) getProfile(w http.ResponseWriter, r *http.Request) {
 	user, _ := UserFromContext(r.Context())
-	renderComponent(w, h.logger, r, http.StatusOK, views.ProfilePage(views.ProfilePageProps{User: user}))
+	unread := unreadCountFor(r.Context(), h.logger, r, h.notifications, &user)
+	renderComponent(w, h.logger, r, http.StatusOK, views.ProfilePage(views.ProfilePageProps{User: user, UnreadCount: unread}))
 }
 
 func (h *authHandler) postProfile(w http.ResponseWriter, r *http.Request) {
@@ -112,6 +115,7 @@ func (h *authHandler) postProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, _ := UserFromContext(r.Context())
+	unread := unreadCountFor(r.Context(), h.logger, r, h.notifications, &user)
 
 	updated, err := h.auth.UpdateProfile(r.Context(), user.ID, r.FormValue("name"), r.FormValue("phone"))
 	if err != nil {
@@ -127,15 +131,17 @@ func (h *authHandler) postProfile(w http.ResponseWriter, r *http.Request) {
 			)
 		}
 		renderComponent(w, h.logger, r, status, views.ProfilePage(views.ProfilePageProps{
-			User:  user,
-			Error: msg,
+			User:        user,
+			UnreadCount: unread,
+			Error:       msg,
 		}))
 		return
 	}
 
 	renderComponent(w, h.logger, r, http.StatusOK, views.ProfilePage(views.ProfilePageProps{
-		User:   updated,
-		Notice: "Perfil actualizado.",
+		User:        updated,
+		UnreadCount: unread,
+		Notice:      "Perfil actualizado.",
 	}))
 }
 
@@ -148,6 +154,7 @@ func (h *authHandler) postProfilePassword(w http.ResponseWriter, r *http.Request
 		return
 	}
 	user, _ := UserFromContext(r.Context())
+	unread := unreadCountFor(r.Context(), h.logger, r, h.notifications, &user)
 
 	err := h.auth.ChangePassword(
 		r.Context(),
@@ -172,16 +179,33 @@ func (h *authHandler) postProfilePassword(w http.ResponseWriter, r *http.Request
 			)
 		}
 		renderComponent(w, h.logger, r, status, views.ProfilePage(views.ProfilePageProps{
-			User:  user,
-			Error: msg,
+			User:        user,
+			UnreadCount: unread,
+			Error:       msg,
 		}))
 		return
 	}
 
 	renderComponent(w, h.logger, r, http.StatusOK, views.ProfilePage(views.ProfilePageProps{
-		User:   user,
-		Notice: "Contraseña actualizada.",
+		User:        user,
+		UnreadCount: unread,
+		Notice:      "Contraseña actualizada.",
 	}))
+}
+
+func unreadCountFor(ctx context.Context, logger *slog.Logger, r *http.Request, svc *service.NotificationService, viewer *domain.User) int64 {
+	if viewer == nil || svc == nil {
+		return 0
+	}
+	inbox, err := svc.ListForUser(ctx, viewer.ID, 1)
+	if err != nil {
+		logger.ErrorContext(ctx, "count unread notifications failed",
+			slog.String("request_id", RequestIDFromContext(ctx)),
+			slog.String("error", err.Error()),
+		)
+		return 0
+	}
+	return inbox.UnreadCount
 }
 
 func renderComponent(w http.ResponseWriter, logger *slog.Logger, r *http.Request, status int, comp templ.Component) {

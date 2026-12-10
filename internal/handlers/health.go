@@ -9,7 +9,6 @@ import (
 
 	"github.com/aitorHolzmann/listoElLava/internal/domain"
 	"github.com/aitorHolzmann/listoElLava/internal/service"
-	"github.com/aitorHolzmann/listoElLava/internal/views"
 )
 
 type DBPinger interface {
@@ -70,20 +69,26 @@ func NewRouter(deps RouterDeps) http.Handler {
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
 
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := views.Home().Render(r.Context(), w); err != nil {
-			logger.ErrorContext(r.Context(), "render home failed",
-				slog.String("request_id", RequestIDFromContext(r.Context())),
-				slog.String("error", err.Error()),
-			)
-			http.Error(w, "internal server error", http.StatusInternalServerError)
-		}
-	})
+	mux.HandleFunc("GET /static/{file}", serveStatic)
+
+	sched := deps.Schedule
+	if sched.Loc == nil {
+		sched = domain.NewSchedule(time.UTC)
+	}
+
+	homeH := &homeHandler{
+		logger:        logger,
+		queue:         deps.Queue,
+		swaps:         deps.Swaps,
+		notifications: deps.Notifications,
+		sched:         sched,
+	}
+	mux.HandleFunc("GET /{$}", homeH.getHome)
 
 	authH := &authHandler{
 		logger:        logger,
 		auth:          deps.Auth,
+		notifications: deps.Notifications,
 		secureCookies: deps.SecureCookies,
 	}
 	mux.HandleFunc("GET /login", authH.getLogin)
@@ -94,8 +99,11 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.HandleFunc("POST /profile/password", requireAuth(withMaxBodyBytes(authH.postProfilePassword)))
 
 	adminH := &adminUsersHandler{
-		logger:     logger,
-		adminUsers: deps.AdminUsers,
+		logger:        logger,
+		adminUsers:    deps.AdminUsers,
+		queue:         deps.Queue,
+		notifications: deps.Notifications,
+		sched:         sched,
 	}
 	mux.HandleFunc("GET /admin", requireAdmin(adminH.getAdmin))
 	mux.HandleFunc("POST /admin/users", requireAdmin(withMaxBodyBytes(adminH.postCreateUser)))
@@ -103,14 +111,11 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.HandleFunc("POST /admin/users/{id}/reset-password", requireAdmin(withMaxBodyBytes(adminH.postResetPassword)))
 	mux.HandleFunc("POST /admin/users/{id}/toggle-active", requireAdmin(withMaxBodyBytes(adminH.postToggleActive)))
 
-	sched := deps.Schedule
-	if sched.Loc == nil {
-		sched = domain.NewSchedule(time.UTC)
-	}
 	queueH := &queueHandler{
-		logger: logger,
-		queue:  deps.Queue,
-		sched:  sched,
+		logger:        logger,
+		queue:         deps.Queue,
+		notifications: deps.Notifications,
+		sched:         sched,
 	}
 	mux.HandleFunc("POST /modules/{slug}/join", requireAuth(withMaxBodyBytes(queueH.postJoin)))
 	mux.HandleFunc("GET /turns/{id}", queueH.getTurn)

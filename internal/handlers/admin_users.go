@@ -2,10 +2,12 @@ package handlers
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aitorHolzmann/listoElLava/internal/domain"
 	"github.com/aitorHolzmann/listoElLava/internal/service"
@@ -13,8 +15,11 @@ import (
 )
 
 type adminUsersHandler struct {
-	logger     *slog.Logger
-	adminUsers *service.AdminUserService
+	logger        *slog.Logger
+	adminUsers    *service.AdminUserService
+	queue         *service.QueueService
+	notifications *service.NotificationService
+	sched         domain.Schedule
 }
 
 func (h *adminUsersHandler) getAdmin(w http.ResponseWriter, r *http.Request) {
@@ -172,6 +177,8 @@ func (h *adminUsersHandler) renderAdminPage(w http.ResponseWriter, r *http.Reque
 		OneTimePassword: oneTimePass,
 		Notice:          notice,
 		Error:           errMsg,
+		Viewer:          &actor,
+		UnreadCount:     unreadCountFor(r.Context(), h.logger, r, h.notifications, &actor),
 	}
 	if h.adminUsers != nil {
 		if users, err := h.adminUsers.ListUsers(r.Context(), actor); err == nil {
@@ -186,7 +193,54 @@ func (h *adminUsersHandler) renderAdminPage(w http.ResponseWriter, r *http.Reque
 			props.Modules = modules
 		}
 	}
+	if h.queue != nil && len(props.Modules) > 0 {
+		loc := h.sched.Loc
+		if loc == nil {
+			loc = time.UTC
+		}
+		props.ModuleQueues = make([]views.AdminModuleQueueView, 0, len(props.Modules))
+		for _, m := range props.Modules {
+			mq, err := h.queue.GetModuleQueue(r.Context(), m.Slug)
+			if err != nil {
+				h.logger.ErrorContext(r.Context(), "load admin module queue failed",
+					slog.String("request_id", RequestIDFromContext(r.Context())),
+					slog.String("module", m.Slug),
+					slog.String("error", err.Error()),
+				)
+				continue
+			}
+			props.ModuleQueues = append(props.ModuleQueues, views.AdminModuleQueueView{
+				Module: mq.Module,
+				Washer: buildAdminMachineView(mq.Washer, loc),
+				Dryer:  buildAdminMachineView(mq.Dryer, loc),
+			})
+		}
+	}
 	renderComponent(w, h.logger, r, status, views.AdminUsersPage(props))
+}
+
+func buildAdminMachineView(mq service.MachineQueueView, loc *time.Location) views.AdminMachineView {
+	turns := make([]views.AdminTurnView, 0, len(mq.Turns))
+	reorderIDs := make([]string, 0, len(mq.Turns))
+	for _, qt := range mq.Turns {
+		est := fmt.Sprintf("%s – %s", qt.EstimatedStart.In(loc).Format("15:04"), qt.EstimatedEnd.In(loc).Format("15:04"))
+		turns = append(turns, views.AdminTurnView{
+			TurnID:          qt.Turn.ID,
+			QueuePosition:   qt.Turn.QueuePosition,
+			PublicLabel:     qt.PublicLabel,
+			Status:          string(qt.Turn.Status),
+			EstimatedWindow: est,
+		})
+		if qt.Turn.Status == domain.StatusWaiting || qt.Turn.Status == domain.StatusReady {
+			reorderIDs = append(reorderIDs, strconv.FormatInt(qt.Turn.ID, 10))
+		}
+	}
+	return views.AdminMachineView{
+		Machine:           mq.Machine,
+		Turns:             turns,
+		ReorderDefaultIDs: strings.Join(reorderIDs, ","),
+		HasReorderable:    len(reorderIDs) > 0,
+	}
 }
 
 func mapAdminUserError(logger *slog.Logger, r *http.Request, err error, fallback string) (int, string) {

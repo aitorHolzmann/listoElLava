@@ -9,14 +9,16 @@ import (
 	"time"
 
 	"github.com/aitorHolzmann/listoElLava/internal/domain"
+	"github.com/aitorHolzmann/listoElLava/internal/notify"
 	"github.com/aitorHolzmann/listoElLava/internal/service"
 	"github.com/aitorHolzmann/listoElLava/internal/views"
 )
 
 type queueHandler struct {
-	logger *slog.Logger
-	queue  *service.QueueService
-	sched  domain.Schedule
+	logger        *slog.Logger
+	queue         *service.QueueService
+	notifications *service.NotificationService
+	sched         domain.Schedule
 }
 
 func (h *queueHandler) postJoin(w http.ResponseWriter, r *http.Request) {
@@ -57,7 +59,7 @@ func (h *queueHandler) getTurn(w http.ResponseWriter, r *http.Request) {
 	if viewer, ok := UserFromContext(r.Context()); ok {
 		viewerPtr = &viewer
 	}
-	props := h.buildTurnDetailProps(detail, viewerPtr)
+	props := h.buildTurnDetailProps(r, detail, viewerPtr)
 
 	if isHTMX(r) {
 		renderComponent(w, h.logger, r, http.StatusOK, views.TurnDetailFragment(props))
@@ -178,7 +180,7 @@ func (h *queueHandler) postNudge(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *queueHandler) buildTurnDetailProps(detail service.TurnDetailView, viewer *domain.User) views.TurnDetailPageProps {
+func (h *queueHandler) buildTurnDetailProps(r *http.Request, detail service.TurnDetailView, viewer *domain.User) views.TurnDetailPageProps {
 	loc := h.sched.Loc
 	if loc == nil {
 		loc = time.UTC
@@ -194,40 +196,52 @@ func (h *queueHandler) buildTurnDetailProps(detail service.TurnDetailView, viewe
 		estWindow = fmt.Sprintf("%s – %s", detail.EstimatedStart.In(loc).Format("15:04"), detail.EstimatedEnd.In(loc).Format("15:04"))
 	}
 
-	var timerLabel, timerSinceISO, timerElapsed string
-	switch detail.TimerKind {
-	case domain.TimerWaitingStart:
-		timerLabel = "Esperando Start"
-	case domain.TimerElapsed:
-		timerLabel = "Tiempo transcurrido"
-	case domain.TimerOvertime:
-		timerLabel = "Tiempo desde que terminó"
-	}
-	if detail.TimerSince != nil {
-		timerSinceISO = detail.TimerSince.UTC().Format(time.RFC3339)
-		timerElapsed = formatDurationMMSS(detail.TimerDuration)
-	}
+	timerLabel, timerSinceISO, timerElapsed := formatTimerDisplay(detail.TimerKind, detail.TimerSince, detail.TimerDuration)
 
 	actions := detail.ActionsFor(viewer, h.sched)
+	if detail.Machine.Kind == domain.KindDryer && !detail.Machine.Enabled && (viewer == nil || !viewer.IsAdmin()) {
+		actions.CanNudge = false
+	}
+
+	var adminWaURL string
+	if viewer != nil && viewer.IsAdmin() && viewer.Active {
+		phone, err := h.queue.GetTurnOwnerPhoneForAdmin(r.Context(), *viewer, detail.Turn.ID)
+		if err != nil {
+			h.logger.ErrorContext(r.Context(), "get admin turn owner phone failed",
+				slog.String("request_id", RequestIDFromContext(r.Context())),
+				slog.String("error", err.Error()),
+			)
+		} else if phone != "" {
+			adminWaURL = notify.BuildWhatsAppURL(phone, "")
+		}
+	}
+
+	unread := unreadCountFor(r.Context(), h.logger, r, h.notifications, viewer)
 
 	return views.TurnDetailPageProps{
-		TurnID:           detail.Turn.ID,
-		ModuleName:       detail.Module.Name,
-		ModuleSlug:       detail.Module.Slug,
-		MachineName:      detail.Machine.Name,
-		MachineKind:      string(detail.Machine.Kind),
-		MachineEnabled:   detail.Machine.Enabled,
-		OwnerPublicLabel: detail.OwnerPublicLabel,
-		Status:           string(detail.Turn.Status),
-		CloseReason:      closeReason,
-		EstimatedWindow:  estWindow,
-		TimerLabel:       timerLabel,
-		TimerSinceISO:    timerSinceISO,
-		TimerElapsedText: timerElapsed,
-		CanStart:         actions.CanStart,
-		CanTakeOver:      actions.CanTakeOver,
-		CanRelease:       actions.CanRelease,
-		CanCancel:        actions.CanCancel,
+		TurnID:               detail.Turn.ID,
+		ModuleName:           detail.Module.Name,
+		ModuleSlug:           detail.Module.Slug,
+		MachineName:          detail.Machine.Name,
+		MachineKind:          string(detail.Machine.Kind),
+		MachineEnabled:       detail.Machine.Enabled,
+		OwnerPublicLabel:     detail.OwnerPublicLabel,
+		Status:               string(detail.Turn.Status),
+		CloseReason:          closeReason,
+		EstimatedWindow:      estWindow,
+		TimerLabel:           timerLabel,
+		TimerKind:            string(detail.TimerKind),
+		TimerSinceISO:        timerSinceISO,
+		TimerElapsedText:     timerElapsed,
+		CycleDurationMinutes: detail.Turn.CycleDurationMinutes,
+		CanStart:             actions.CanStart,
+		CanTakeOver:          actions.CanTakeOver,
+		CanRelease:           actions.CanRelease,
+		CanCancel:            actions.CanCancel,
+		CanNudge:             actions.CanNudge,
+		AdminWhatsAppURL:     adminWaURL,
+		Viewer:               viewer,
+		UnreadCount:          unread,
 	}
 }
 
