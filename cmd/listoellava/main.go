@@ -33,9 +33,11 @@ func run(logger *slog.Logger) error {
 	if tzName == "" {
 		tzName = "America/Argentina/Buenos_Aires"
 	}
-	if _, err := time.LoadLocation(tzName); err != nil {
+	loc, err := time.LoadLocation(tzName)
+	if err != nil {
 		return err
 	}
+	sched := domain.NewSchedule(loc)
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -65,6 +67,7 @@ func run(logger *slog.Logger) error {
 	store := db.NewStore(pool)
 	authSvc := service.NewAuthService(store, time.Now, defaultPhonePrefix)
 	adminUserSvc := service.NewAdminUserService(store, time.Now, defaultPhonePrefix)
+	queueSvc := service.NewQueueService(store, sched, time.Now)
 
 	if err := authSvc.BootstrapAdmin(
 		ctx,
@@ -74,11 +77,34 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 
+	if _, err := queueSvc.RunDailyReset(ctx); err != nil {
+		logger.ErrorContext(ctx, "initial daily reset failed", slog.String("error", err.Error()))
+	}
+
+	ticker := time.NewTicker(1 * time.Minute)
+	defer ticker.Stop()
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				resetCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				if _, resetErr := queueSvc.RunDailyReset(resetCtx); resetErr != nil && !errors.Is(resetErr, context.Canceled) {
+					logger.ErrorContext(resetCtx, "background daily reset failed", slog.String("error", resetErr.Error()))
+				}
+				cancel()
+			}
+		}
+	}()
+
 	router := handlers.NewRouter(handlers.RouterDeps{
 		Logger:        logger,
 		Pinger:        pool,
 		Auth:          authSvc,
 		AdminUsers:    adminUserSvc,
+		Queue:         queueSvc,
+		Schedule:      sched,
 		SecureCookies: secureCookies,
 	})
 

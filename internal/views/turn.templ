@@ -1,0 +1,95 @@
+package views
+
+import "strconv"
+
+type TurnDetailPageProps struct {
+	TurnID           int64
+	ModuleName       string
+	ModuleSlug       string
+	MachineName      string
+	MachineKind      string
+	MachineEnabled   bool
+	OwnerPublicLabel string
+	Status           string
+	CloseReason      string
+	EstimatedWindow  string
+	TimerLabel       string
+	TimerSinceISO    string
+	TimerElapsedText string
+	CanStart         bool
+	CanTakeOver      bool
+	CanRelease       bool
+	CanCancel        bool
+	Error            string
+}
+
+templ TurnDetailPage(props TurnDetailPageProps) {
+	<!DOCTYPE html>
+	<html lang="es">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>Turno #{ strconv.FormatInt(props.TurnID, 10) } — listoElLava</title>
+		</head>
+		<body>
+			<main>
+				@TurnDetailFragment(props)
+			</main>
+		</body>
+	</html>
+}
+
+templ TurnDetailFragment(props TurnDetailPageProps) {
+	<section data-turn-id={ strconv.FormatInt(props.TurnID, 10) } data-turn-status={ props.Status }>
+		<p><a href="/">Volver al inicio</a></p>
+		<h1>{ props.MachineName } — { props.ModuleName }</h1>
+		if !props.MachineEnabled {
+			if props.MachineKind == "washer" {
+				<p role="status">Lavarropas fuera de servicio.</p>
+			} else {
+				<p role="status">Secarropas deshabilitado.</p>
+			}
+		}
+		if props.Error != "" {
+			<p role="alert">{ props.Error }</p>
+		}
+		<dl>
+			<dt>Persona</dt>
+			<dd>{ props.OwnerPublicLabel }</dd>
+			<dt>Estado</dt>
+			<dd>{ props.Status }</dd>
+			if props.CloseReason != "" {
+				<dt>Motivo de cierre</dt>
+				<dd>{ props.CloseReason }</dd>
+			}
+			if props.EstimatedWindow != "" {
+				<dt>Inicio y fin estimado</dt>
+				<dd>{ props.EstimatedWindow }</dd>
+			}
+			if props.TimerLabel != "" {
+				<dt>{ props.TimerLabel }</dt>
+				<dd data-timer-since={ props.TimerSinceISO }>{ props.TimerElapsedText }</dd>
+			}
+		</dl>
+		if props.CanStart {
+			<form method="post" action={ templ.SafeURL("/turns/" + strconv.FormatInt(props.TurnID, 10) + "/start") }>
+				<button type="submit">Start</button>
+			</form>
+		}
+		if props.CanTakeOver {
+			<form method="post" action={ templ.SafeURL("/turns/" + strconv.FormatInt(props.TurnID, 10) + "/start") }>
+				<button type="submit">Tomar turno (Start)</button>
+			</form>
+		}
+		if props.CanRelease {
+			<form method="post" action={ templ.SafeURL("/turns/" + strconv.FormatInt(props.TurnID, 10) + "/release") }>
+				<button type="submit">Marcar libre</button>
+			</form>
+		}
+		if props.CanCancel {
+			<form method="post" action={ templ.SafeURL("/turns/" + strconv.FormatInt(props.TurnID, 10) + "/cancel") }>
+				<button type="submit">Cancelar</button>
+			</form>
+		}
+	</section>
+}
