@@ -105,7 +105,18 @@ func (h *queueHandler) postRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	redirectAfterAuth(w, r, "/turns/"+strconv.FormatInt(res.ReleasedTurn.ID, 10))
+	turnURL := "/turns/" + strconv.FormatInt(res.ReleasedTurn.ID, 10)
+	if isHTMX(r) {
+		renderComponent(w, h.logger, r, http.StatusOK, views.ActionFeedbackFragment(views.ActionFeedbackProps{
+			Title:    "Turno liberado",
+			Notice:   "Turno marcado como libre.",
+			BackURL:  turnURL,
+			WhatsApp: res.WhatsApp,
+		}))
+		return
+	}
+
+	http.Redirect(w, r, turnURL, http.StatusSeeOther)
 }
 
 func (h *queueHandler) postCancel(w http.ResponseWriter, r *http.Request) {
@@ -126,7 +137,45 @@ func (h *queueHandler) postCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	redirectAfterAuth(w, r, "/turns/"+strconv.FormatInt(res.CancelledTurn.ID, 10))
+	turnURL := "/turns/" + strconv.FormatInt(res.CancelledTurn.ID, 10)
+	if isHTMX(r) {
+		renderComponent(w, h.logger, r, http.StatusOK, views.ActionFeedbackFragment(views.ActionFeedbackProps{
+			Title:    "Turno cancelado",
+			Notice:   "Turno cancelado.",
+			BackURL:  turnURL,
+			WhatsApp: res.WhatsApp,
+		}))
+		return
+	}
+
+	http.Redirect(w, r, turnURL, http.StatusSeeOther)
+}
+
+func (h *queueHandler) postNudge(w http.ResponseWriter, r *http.Request) {
+	if h.queue == nil {
+		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	turnID, err := parsePathID(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "invalid turn id", http.StatusBadRequest)
+		return
+	}
+	user, _ := UserFromContext(r.Context())
+
+	res, err := h.queue.NudgeOvertime(r.Context(), user, turnID)
+	if err != nil {
+		writeQueueError(w, h.logger, r, err)
+		return
+	}
+
+	wa := res.WhatsApp
+	renderActionFeedback(w, h.logger, r, views.ActionFeedbackProps{
+		Title:    "Aviso de atraso",
+		Notice:   "Aviso registrado.",
+		BackURL:  "/turns/" + strconv.FormatInt(res.Turn.ID, 10),
+		WhatsApp: &wa,
+	})
 }
 
 func (h *queueHandler) buildTurnDetailProps(detail service.TurnDetailView, viewer *domain.User) views.TurnDetailPageProps {

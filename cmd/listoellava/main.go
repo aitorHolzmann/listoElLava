@@ -15,6 +15,7 @@ import (
 	"github.com/aitorHolzmann/listoElLava/internal/db"
 	"github.com/aitorHolzmann/listoElLava/internal/domain"
 	"github.com/aitorHolzmann/listoElLava/internal/handlers"
+	"github.com/aitorHolzmann/listoElLava/internal/notify"
 	"github.com/aitorHolzmann/listoElLava/internal/service"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -65,9 +66,14 @@ func run(logger *slog.Logger) error {
 	defer pool.Close()
 
 	store := db.NewStore(pool)
+	inAppNotifier := notify.NewInAppNotifier(store, time.Now)
 	authSvc := service.NewAuthService(store, time.Now, defaultPhonePrefix)
 	adminUserSvc := service.NewAdminUserService(store, time.Now, defaultPhonePrefix)
 	queueSvc := service.NewQueueService(store, sched, time.Now)
+	queueSvc.SetNotifier(inAppNotifier)
+	swapSvc := service.NewSwapService(store, sched, time.Now, inAppNotifier)
+	notifSvc := service.NewNotificationService(store, time.Now)
+	adminQueueSvc := service.NewAdminQueueService(store, sched, time.Now)
 
 	if err := authSvc.BootstrapAdmin(
 		ctx,
@@ -104,6 +110,9 @@ func run(logger *slog.Logger) error {
 		Auth:          authSvc,
 		AdminUsers:    adminUserSvc,
 		Queue:         queueSvc,
+		Swaps:         swapSvc,
+		Notifications: notifSvc,
+		AdminQueue:    adminQueueSvc,
 		Schedule:      sched,
 		SecureCookies: secureCookies,
 	})
