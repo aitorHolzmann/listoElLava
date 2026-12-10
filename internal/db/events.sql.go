@@ -10,6 +10,35 @@ import (
 	"time"
 )
 
+const getLatestTurnEventByTurnAndType = `-- name: GetLatestTurnEventByTurnAndType :one
+SELECT id, turn_id, machine_id, actor_user_id, event_type, payload, occurred_at
+FROM turn_events
+WHERE turn_id = $1
+  AND event_type = $2
+ORDER BY occurred_at DESC, id DESC
+LIMIT 1
+`
+
+type GetLatestTurnEventByTurnAndTypeParams struct {
+	TurnID    *int64 `json:"turn_id"`
+	EventType string `json:"event_type"`
+}
+
+func (q *Queries) GetLatestTurnEventByTurnAndType(ctx context.Context, arg GetLatestTurnEventByTurnAndTypeParams) (TurnEvent, error) {
+	row := q.db.QueryRow(ctx, getLatestTurnEventByTurnAndType, arg.TurnID, arg.EventType)
+	var i TurnEvent
+	err := row.Scan(
+		&i.ID,
+		&i.TurnID,
+		&i.MachineID,
+		&i.ActorUserID,
+		&i.EventType,
+		&i.Payload,
+		&i.OccurredAt,
+	)
+	return i, err
+}
+
 const insertTurnEvent = `-- name: InsertTurnEvent :one
 INSERT INTO turn_events (
     turn_id,

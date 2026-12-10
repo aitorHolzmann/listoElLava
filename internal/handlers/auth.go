@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/a-h/templ"
 	"github.com/aitorHolzmann/listoElLava/internal/domain"
@@ -15,10 +17,12 @@ import (
 const sessionCookieMaxAgeSeconds = 30 * 24 * 3600
 
 type authHandler struct {
-	logger        *slog.Logger
-	auth          *service.AuthService
-	notifications *service.NotificationService
-	secureCookies bool
+	logger          *slog.Logger
+	auth            *service.AuthService
+	notifications   *service.NotificationService
+	loginLimiter    *rateLimiter
+	passwordLimiter *rateLimiter
+	secureCookies   bool
 }
 
 func (h *authHandler) getLogin(w http.ResponseWriter, r *http.Request) {
@@ -33,13 +37,29 @@ func (h *authHandler) postLogin(w http.ResponseWriter, r *http.Request) {
 	if !parseFormWithLimit(w, r) {
 		return
 	}
+
+	email := r.FormValue("email")
+	password := r.FormValue("password")
+
+	if h.loginLimiter != nil {
+		rules := []limitRule{{key: "login:ip:" + clientIP(r), max: loginMaxPerIP}}
+		if normEmail := strings.ToLower(strings.TrimSpace(email)); normEmail != "" {
+			rules = append(rules, limitRule{key: "login:email:" + normEmail, max: loginMaxPerEmail})
+		}
+		if allowed, retryAfter := h.loginLimiter.allowAll(rules...); !allowed {
+			writeRateLimitExceeded(w, r, retryAfter, func() {
+				renderComponent(w, h.logger, r, http.StatusTooManyRequests, views.LoginPage(views.LoginPageProps{
+					Error: rateLimitExceededMessage,
+				}))
+			})
+			return
+		}
+	}
+
 	if h.auth == nil {
 		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
 		return
 	}
-
-	email := r.FormValue("email")
-	password := r.FormValue("password")
 
 	_, rawToken, err := h.auth.Login(r.Context(), email, password)
 	if err != nil {
@@ -159,6 +179,23 @@ func (h *authHandler) postProfilePassword(w http.ResponseWriter, r *http.Request
 	}
 	user, _ := UserFromContext(r.Context())
 	unread := unreadCountFor(r.Context(), h.logger, r, h.notifications, &user)
+
+	if h.passwordLimiter != nil {
+		rules := []limitRule{
+			{key: "pw:user:" + strconv.FormatInt(user.ID, 10), max: passwordMaxPerUser},
+			{key: "pw:ip:" + clientIP(r), max: passwordMaxPerIP},
+		}
+		if allowed, retryAfter := h.passwordLimiter.allowAll(rules...); !allowed {
+			writeRateLimitExceeded(w, r, retryAfter, func() {
+				renderComponent(w, h.logger, r, http.StatusTooManyRequests, views.ProfilePage(views.ProfilePageProps{
+					User:        user,
+					UnreadCount: unread,
+					Error:       rateLimitExceededMessage,
+				}))
+			})
+			return
+		}
+	}
 
 	err := h.auth.ChangePassword(
 		r.Context(),

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -512,5 +514,107 @@ func TestAdminQueueService_AddReorderAndToggle(t *testing.T) {
 	d3AfterEnable, _ := store.Queries().GetTurnByID(ctx, add3.DryerTurn.ID)
 	if d3AfterEnable.Status != string(domain.StatusReady) {
 		t.Fatalf("add3 dryer after re-enable = %s, want ready", d3AfterEnable.Status)
+	}
+}
+
+func TestNudgeOvertime_CooldownAndConcurrency(t *testing.T) {
+	store := setupServiceTestDB(t)
+	ctx := context.Background()
+	loc := mustLoadBA(t)
+	sched := domain.NewSchedule(loc)
+	clk := newFakeClock(time.Date(2026, 5, 12, 8, 0, 0, 0, loc))
+
+	inApp := notify.NewInAppNotifier(store, clk.Now)
+	qSvc := service.NewQueueService(store, sched, clk.Now)
+	qSvc.SetNotifier(inApp)
+	notifSvc := service.NewNotificationService(store, clk.Now)
+
+	mod1, _, u1, u2, _, _, _ := seedQueueUsers(t, store)
+	b1, err := qSvc.BookWasher(ctx, u1, mod1.Slug)
+	if err != nil {
+		t.Fatalf("book u1: %v", err)
+	}
+	if _, err := qSvc.BookWasher(ctx, u2, mod1.Slug); err != nil {
+		t.Fatalf("book u2: %v", err)
+	}
+	if _, err := qSvc.StartTurn(ctx, u1, b1.WasherTurn.ID); err != nil {
+		t.Fatalf("start b1: %v", err)
+	}
+
+	countNudges := func() (int, int) {
+		evts, err := store.Queries().ListTurnEventsByTurn(ctx, &b1.WasherTurn.ID)
+		if err != nil {
+			t.Fatalf("ListTurnEventsByTurn: %v", err)
+		}
+		evtCount := 0
+		for _, e := range evts {
+			if e.EventType == string(domain.EventNudgeSent) {
+				evtCount++
+			}
+		}
+		inbox, err := notifSvc.ListForUser(ctx, u1.ID, 50)
+		if err != nil {
+			t.Fatalf("ListForUser: %v", err)
+		}
+		notifCount := 0
+		for _, n := range inbox.Items {
+			if n.Kind == "overtime_nudge" {
+				notifCount++
+			}
+		}
+		return evtCount, notifCount
+	}
+
+	// 1. First nudge at 08:46:00 (1m overtime) succeeds.
+	clk.Set(time.Date(2026, 5, 12, 8, 46, 0, 0, loc))
+	if _, err := qSvc.NudgeOvertime(ctx, u2, b1.WasherTurn.ID); err != nil {
+		t.Fatalf("first NudgeOvertime: %v", err)
+	}
+	if ev, nf := countNudges(); ev != 1 || nf != 1 {
+		t.Fatalf("after 1st nudge counts = (events=%d, notifs=%d), want (1, 1)", ev, nf)
+	}
+
+	// 2. Immediate duplicate and 4m59s later are rejected with ErrNudgeCooldown; DB unchanged.
+	if _, err := qSvc.NudgeOvertime(ctx, u2, b1.WasherTurn.ID); !errors.Is(err, domain.ErrNudgeCooldown) {
+		t.Fatalf("immediate repeat nudge err = %v, want ErrNudgeCooldown", err)
+	}
+	clk.Set(time.Date(2026, 5, 12, 8, 50, 59, 0, loc))
+	if _, err := qSvc.NudgeOvertime(ctx, u2, b1.WasherTurn.ID); !errors.Is(err, domain.ErrNudgeCooldown) {
+		t.Fatalf("nudge at 4m59s err = %v, want ErrNudgeCooldown", err)
+	}
+	if ev, nf := countNudges(); ev != 1 || nf != 1 {
+		t.Fatalf("after rejected nudges counts = (events=%d, notifs=%d), want (1, 1)", ev, nf)
+	}
+
+	// 3. Exactly after 5m cooldown (08:51:00), 5 concurrent nudges serialize inside InTx:
+	// exactly 1 succeeds and 4 fail with ErrNudgeCooldown.
+	clk.Set(time.Date(2026, 5, 12, 8, 51, 0, 0, loc))
+	var okCount atomic.Int32
+	var cooldownCount atomic.Int32
+	var otherErrCount atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, nudgeErr := qSvc.NudgeOvertime(ctx, u2, b1.WasherTurn.ID)
+			switch {
+			case nudgeErr == nil:
+				okCount.Add(1)
+			case errors.Is(nudgeErr, domain.ErrNudgeCooldown):
+				cooldownCount.Add(1)
+			default:
+				otherErrCount.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if okCount.Load() != 1 || cooldownCount.Load() != 4 || otherErrCount.Load() != 0 {
+		t.Fatalf("concurrent nudge results: ok=%d cooldown=%d other=%d, want ok=1 cooldown=4 other=0",
+			okCount.Load(), cooldownCount.Load(), otherErrCount.Load())
+	}
+	if ev, nf := countNudges(); ev != 2 || nf != 2 {
+		t.Fatalf("after concurrent burst counts = (events=%d, notifs=%d), want (2, 2)", ev, nf)
 	}
 }

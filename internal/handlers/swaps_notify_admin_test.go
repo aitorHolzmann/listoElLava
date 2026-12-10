@@ -234,6 +234,19 @@ func TestSwapsNotifyAndAdminQueueHandlers(t *testing.T) {
 		t.Fatalf("POST /turns/%d/nudge = (%d, %s)", b2.WasherTurn.ID, nudgeRec.Code, nudgeRec.Body.String())
 	}
 
+	// Immediate duplicate nudge hits cooldown -> 429 Too Many Requests with Retry-After.
+	nudgeDupReq := httptest.NewRequest(http.MethodPost, "/turns/"+strconv.FormatInt(b2.WasherTurn.ID, 10)+"/nudge", nil)
+	nudgeDupReq.Header.Set("HX-Request", "true")
+	nudgeDupReq.AddCookie(u1Cookie)
+	nudgeDupRec := httptest.NewRecorder()
+	router.ServeHTTP(nudgeDupRec, nudgeDupReq)
+	if nudgeDupRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("duplicate POST /turns/%d/nudge status = %d, want 429 (body: %s)", b2.WasherTurn.ID, nudgeDupRec.Code, nudgeDupRec.Body.String())
+	}
+	if nudgeDupRec.Header().Get("Retry-After") == "" {
+		t.Fatalf("duplicate nudge 429 missing Retry-After header")
+	}
+
 	// 3. u2 releases b2 via HTMX -> renders ActionFeedbackFragment with wa.me link to u1.
 	relReq := httptest.NewRequest(http.MethodPost, "/turns/"+strconv.FormatInt(b2.WasherTurn.ID, 10)+"/release", nil)
 	relReq.Header.Set("HX-Request", "true")

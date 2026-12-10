@@ -25,6 +25,7 @@ type RouterDeps struct {
 	Notifications *service.NotificationService
 	AdminQueue    *service.AdminQueueService
 	Schedule      domain.Schedule
+	Clock         func() time.Time
 	SecureCookies bool
 }
 
@@ -86,10 +87,12 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.HandleFunc("GET /{$}", homeH.getHome)
 
 	authH := &authHandler{
-		logger:        logger,
-		auth:          deps.Auth,
-		notifications: deps.Notifications,
-		secureCookies: deps.SecureCookies,
+		logger:          logger,
+		auth:            deps.Auth,
+		notifications:   deps.Notifications,
+		loginLimiter:    newRateLimiter(deps.Clock, authRateLimitWindow),
+		passwordLimiter: newRateLimiter(deps.Clock, authRateLimitWindow),
+		secureCookies:   deps.SecureCookies,
 	}
 	mux.HandleFunc("GET /login", authH.getLogin)
 	mux.HandleFunc("POST /login", withMaxBodyBytes(authH.postLogin))
