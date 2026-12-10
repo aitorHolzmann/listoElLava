@@ -301,3 +301,262 @@ func TestQueueHandlers_Integration(t *testing.T) {
 		}
 	}
 }
+
+// TestJoinError_RendersHTML_Integration pins S2: POST /modules/{slug}/join
+// failures render the HTML feedback view, never plain text.
+func TestJoinError_RendersHTML_Integration(t *testing.T) {
+	store := setupHandlerTestStore(t)
+	ctx := context.Background()
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+
+	loc, err := time.LoadLocation("America/Argentina/Buenos_Aires")
+	if err != nil {
+		t.Fatalf("load tz: %v", err)
+	}
+	clk := &handlerClock{now: time.Date(2026, 5, 12, 8, 0, 0, 0, loc)}
+	sched := domain.NewSchedule(loc)
+
+	authSvc := service.NewAuthService(store, clk.Now, "549")
+	adminUserSvc := service.NewAdminUserService(store, clk.Now, "549")
+	queueSvc := service.NewQueueService(store, sched, clk.Now)
+
+	if err := authSvc.BootstrapAdmin(ctx, "admin@joinerr.test", "AdminPass123"); err != nil {
+		t.Fatalf("BootstrapAdmin: %v", err)
+	}
+	adminRow, err := store.Queries().GetUserByEmailLower(ctx, "admin@joinerr.test")
+	if err != nil {
+		t.Fatalf("get admin: %v", err)
+	}
+	admin := domain.User{ID: adminRow.ID, ModuleID: adminRow.ModuleID, Role: domain.RoleAdmin, Active: true}
+
+	mods, err := adminUserSvc.ListModules(ctx)
+	if err != nil {
+		t.Fatalf("ListModules: %v", err)
+	}
+
+	ana, anaPass, err := adminUserSvc.CreateUser(ctx, admin, service.CreateUserInput{
+		Name: "Ana Join", Email: "ana-join@test.local", ModuleID: mods[0].ID, Room: "1A", Role: domain.RoleResident,
+	})
+	if err != nil {
+		t.Fatalf("create ana: %v", err)
+	}
+
+	router := handlers.NewRouter(handlers.RouterDeps{
+		Logger:        logger,
+		Pinger:        store,
+		Auth:          authSvc,
+		AdminUsers:    adminUserSvc,
+		Queue:         queueSvc,
+		Schedule:      sched,
+		SecureCookies: true,
+	})
+
+	form := url.Values{"email": {ana.Email}, "password": {anaPass}}
+	loginReq := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
+	loginReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	loginRec := httptest.NewRecorder()
+	router.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusSeeOther {
+		t.Fatalf("login = %d", loginRec.Code)
+	}
+	var anaCookie *http.Cookie
+	for _, c := range loginRec.Result().Cookies() {
+		if c.Name == handlers.SessionCookieName {
+			anaCookie = c
+		}
+	}
+	if anaCookie == nil {
+		t.Fatal("missing session cookie")
+	}
+
+	// Ana uses her weekly quota and leaves no active turn: book -> start -> release.
+	anaBook, err := queueSvc.BookWasher(ctx, ana, mods[0].Slug)
+	if err != nil {
+		t.Fatalf("ana book: %v", err)
+	}
+	if _, err := queueSvc.StartTurn(ctx, ana, anaBook.WasherTurn.ID); err != nil {
+		t.Fatalf("ana start: %v", err)
+	}
+	if _, err := queueSvc.ReleaseTurn(ctx, ana, anaBook.WasherTurn.ID); err != nil {
+		t.Fatalf("ana release: %v", err)
+	}
+
+	// Full-page join again -> 409 HTML with the quota message.
+	joinReq := httptest.NewRequest(http.MethodPost, "/modules/modulo-1/join", nil)
+	joinReq.AddCookie(anaCookie)
+	joinRec := httptest.NewRecorder()
+	router.ServeHTTP(joinRec, joinReq)
+	if joinRec.Code != http.StatusConflict {
+		t.Fatalf("join status = %d, want 409", joinRec.Code)
+	}
+	if ct := joinRec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("join content-type = %q, want text/html", ct)
+	}
+	if !strings.Contains(joinRec.Body.String(), "ya utilizaste tu turno semanal de lavarropas") {
+		t.Fatalf("join body missing quota message: %s", joinRec.Body.String())
+	}
+
+	// HTMX join again -> 409 HTML fragment with the same message.
+	hxReq := httptest.NewRequest(http.MethodPost, "/modules/modulo-1/join", nil)
+	hxReq.AddCookie(anaCookie)
+	hxReq.Header.Set("HX-Request", "true")
+	hxRec := httptest.NewRecorder()
+	router.ServeHTTP(hxRec, hxReq)
+	if hxRec.Code != http.StatusConflict {
+		t.Fatalf("htmx join status = %d, want 409", hxRec.Code)
+	}
+	if ct := hxRec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("htmx join content-type = %q, want text/html", ct)
+	}
+	if !strings.Contains(hxRec.Body.String(), "ya utilizaste tu turno semanal de lavarropas") {
+		t.Fatalf("htmx join body missing quota message: %s", hxRec.Body.String())
+	}
+}
+
+// TestCancelRelease_HTMX_FreshTurnCard_Integration pins S3: after a successful
+// HTMX cancel or release, the response replaces the whole turn card with the
+// new state — no stale status line or action buttons.
+func TestCancelRelease_HTMX_FreshTurnCard_Integration(t *testing.T) {
+	store := setupHandlerTestStore(t)
+	ctx := context.Background()
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+
+	loc, err := time.LoadLocation("America/Argentina/Buenos_Aires")
+	if err != nil {
+		t.Fatalf("load tz: %v", err)
+	}
+	clk := &handlerClock{now: time.Date(2026, 5, 12, 8, 0, 0, 0, loc)}
+	sched := domain.NewSchedule(loc)
+
+	authSvc := service.NewAuthService(store, clk.Now, "549")
+	adminUserSvc := service.NewAdminUserService(store, clk.Now, "549")
+	queueSvc := service.NewQueueService(store, sched, clk.Now)
+
+	if err := authSvc.BootstrapAdmin(ctx, "admin@card.test", "AdminPass123"); err != nil {
+		t.Fatalf("BootstrapAdmin: %v", err)
+	}
+	adminRow, err := store.Queries().GetUserByEmailLower(ctx, "admin@card.test")
+	if err != nil {
+		t.Fatalf("get admin: %v", err)
+	}
+	admin := domain.User{ID: adminRow.ID, ModuleID: adminRow.ModuleID, Role: domain.RoleAdmin, Active: true}
+
+	mods, err := adminUserSvc.ListModules(ctx)
+	if err != nil {
+		t.Fatalf("ListModules: %v", err)
+	}
+
+	ana, anaPass, err := adminUserSvc.CreateUser(ctx, admin, service.CreateUserInput{
+		Name: "Ana Card", Email: "ana-card@test.local", ModuleID: mods[0].ID, Room: "1A", Role: domain.RoleResident,
+	})
+	if err != nil {
+		t.Fatalf("create ana: %v", err)
+	}
+	beto, betoPass, err := adminUserSvc.CreateUser(ctx, admin, service.CreateUserInput{
+		Name: "Beto Card", Email: "beto-card@test.local", ModuleID: mods[0].ID, Room: "2B", Role: domain.RoleResident,
+	})
+	if err != nil {
+		t.Fatalf("create beto: %v", err)
+	}
+
+	router := handlers.NewRouter(handlers.RouterDeps{
+		Logger:        logger,
+		Pinger:        store,
+		Auth:          authSvc,
+		AdminUsers:    adminUserSvc,
+		Queue:         queueSvc,
+		Schedule:      sched,
+		SecureCookies: true,
+	})
+
+	login := func(email, pass string) *http.Cookie {
+		form := url.Values{"email": {email}, "password": {pass}}
+		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("login %s = %d", email, rec.Code)
+		}
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == handlers.SessionCookieName {
+				return c
+			}
+		}
+		t.Fatalf("missing cookie for %s", email)
+		return nil
+	}
+
+	anaCookie := login(ana.Email, anaPass)
+	betoCookie := login(beto.Email, betoPass)
+
+	// Ana books and cancels via HTMX.
+	anaBook, err := queueSvc.BookWasher(ctx, ana, mods[0].Slug)
+	if err != nil {
+		t.Fatalf("ana book: %v", err)
+	}
+	anaTurnURL := "/turns/" + strconv.FormatInt(anaBook.WasherTurn.ID, 10)
+
+	viewReq := httptest.NewRequest(http.MethodGet, anaTurnURL, nil)
+	viewReq.AddCookie(anaCookie)
+	viewReq.Header.Set("HX-Request", "true")
+	viewRec := httptest.NewRecorder()
+	router.ServeHTTP(viewRec, viewReq)
+	if viewRec.Code != http.StatusOK || !strings.Contains(viewRec.Body.String(), ">Cancelar<") {
+		t.Fatalf("ana turn view missing Cancelar: %s", viewRec.Body.String())
+	}
+
+	cancelReq := httptest.NewRequest(http.MethodPost, anaTurnURL+"/cancel", nil)
+	cancelReq.AddCookie(anaCookie)
+	cancelReq.Header.Set("HX-Request", "true")
+	cancelRec := httptest.NewRecorder()
+	router.ServeHTTP(cancelRec, cancelReq)
+	if cancelRec.Code != http.StatusOK {
+		t.Fatalf("cancel status = %d, body = %s", cancelRec.Code, cancelRec.Body.String())
+	}
+	cancelBody := cancelRec.Body.String()
+	if !strings.Contains(cancelBody, `data-turn-status="cancelled"`) {
+		t.Fatalf("cancel body missing cancelled status: %s", cancelBody)
+	}
+	if !strings.Contains(cancelBody, "Turno cancelado") {
+		t.Fatalf("cancel body missing feedback notice: %s", cancelBody)
+	}
+	if strings.Contains(cancelBody, `data-turn-status="waiting"`) {
+		t.Fatalf("cancel body kept stale waiting status: %s", cancelBody)
+	}
+	if strings.Contains(cancelBody, ">Cancelar<") {
+		t.Fatalf("cancel body kept stale Cancelar button: %s", cancelBody)
+	}
+
+	// Beto books, starts, then releases via HTMX.
+	betoBook, err := queueSvc.BookWasher(ctx, beto, mods[0].Slug)
+	if err != nil {
+		t.Fatalf("beto book: %v", err)
+	}
+	if _, err := queueSvc.StartTurn(ctx, beto, betoBook.WasherTurn.ID); err != nil {
+		t.Fatalf("beto start: %v", err)
+	}
+	betoTurnURL := "/turns/" + strconv.FormatInt(betoBook.WasherTurn.ID, 10)
+
+	relReq := httptest.NewRequest(http.MethodPost, betoTurnURL+"/release", nil)
+	relReq.AddCookie(betoCookie)
+	relReq.Header.Set("HX-Request", "true")
+	relRec := httptest.NewRecorder()
+	router.ServeHTTP(relRec, relReq)
+	if relRec.Code != http.StatusOK {
+		t.Fatalf("release status = %d, body = %s", relRec.Code, relRec.Body.String())
+	}
+	relBody := relRec.Body.String()
+	if !strings.Contains(relBody, `data-turn-status="completed"`) {
+		t.Fatalf("release body missing completed status: %s", relBody)
+	}
+	if !strings.Contains(relBody, "Turno marcado como libre") {
+		t.Fatalf("release body missing feedback notice: %s", relBody)
+	}
+	if strings.Contains(relBody, ">Marcar libre<") {
+		t.Fatalf("release body kept stale Marcar libre button: %s", relBody)
+	}
+	if strings.Contains(relBody, `data-turn-status="running"`) {
+		t.Fatalf("release body kept stale running status: %s", relBody)
+	}
+}

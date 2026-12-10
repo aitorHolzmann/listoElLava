@@ -200,6 +200,18 @@ func (h *homeHandler) getHome(w http.ResponseWriter, r *http.Request) {
 
 	canJoinModule := viewerPtr != nil && viewerPtr.Active && viewerPtr.ModuleID == modQueue.Module.ID
 
+	joinReason := ""
+	if canJoinModule && h.queue != nil {
+		if err := h.queue.JoinEligibility(r.Context(), *viewerPtr, modQueue.Module.Slug); err != nil {
+			switch {
+			case errors.Is(err, domain.ErrWeeklyQuotaExceeded):
+				joinReason = "Ya usaste tu turno semanal de lavarropas."
+			case errors.Is(err, domain.ErrAlreadyQueuedOnMachine):
+				joinReason = "Ya tenés un turno activo en el lavarropas."
+			}
+		}
+	}
+
 	panel := views.QueuePanelProps{
 		ModuleSlug:              modQueue.Module.Slug,
 		ModuleName:              modQueue.Module.Name,
@@ -208,6 +220,7 @@ func (h *homeHandler) getHome(w http.ResponseWriter, r *http.Request) {
 		MachineEnabled:          selected.Machine.Enabled,
 		NextWasherWindow:        nextWasherWindow,
 		CanJoinModule:           canJoinModule,
+		JoinReason:              joinReason,
 		MyUnstartedWasherTurnID: myUnstartedWasherTurnID,
 		Viewer:                  viewerPtr,
 		CurrentTurn:             currentTurn,

@@ -4,6 +4,7 @@ import (
 	"strconv"
 
 	"github.com/aitorHolzmann/listoElLava/internal/domain"
+	"github.com/aitorHolzmann/listoElLava/internal/notify"
 )
 
 type TurnDetailPageProps struct {
@@ -31,6 +32,8 @@ type TurnDetailPageProps struct {
 	Viewer               *domain.User
 	UnreadCount          int64
 	Error                string
+	Notice               string
+	WhatsApp             *notify.WhatsAppPrompt
 }
 
 templ TurnDetailPage(props TurnDetailPageProps) {
@@ -82,7 +85,11 @@ templ TurnDetailFragment(props TurnDetailPageProps) {
 				>{ props.TimerElapsedText }</dd>
 			}
 		</dl>
-		<div id="action-feedback"></div>
+		<div id="action-feedback">
+			if props.Notice != "" || props.WhatsApp != nil {
+				@actionFeedbackBody(props.Notice, props.WhatsApp, "")
+			}
+		</div>
 		if props.CanStart {
 			<form method="post" action={ templ.SafeURL("/turns/" + strconv.FormatInt(props.TurnID, 10) + "/start") }>
 				<button type="submit">Start</button>
@@ -98,8 +105,8 @@ templ TurnDetailFragment(props TurnDetailPageProps) {
 				method="post"
 				action={ templ.SafeURL("/turns/" + strconv.FormatInt(props.TurnID, 10) + "/release") }
 				hx-post={ "/turns/" + strconv.FormatInt(props.TurnID, 10) + "/release" }
-				hx-target="#action-feedback"
-				hx-swap="innerHTML"
+				hx-target="#turn-detail"
+				hx-swap="outerHTML"
 			>
 				<button type="submit">Marcar libre</button>
 			</form>
@@ -120,8 +127,8 @@ templ TurnDetailFragment(props TurnDetailPageProps) {
 				method="post"
 				action={ templ.SafeURL("/turns/" + strconv.FormatInt(props.TurnID, 10) + "/cancel") }
 				hx-post={ "/turns/" + strconv.FormatInt(props.TurnID, 10) + "/cancel" }
-				hx-target="#action-feedback"
-				hx-swap="innerHTML"
+				hx-target="#turn-detail"
+				hx-swap="outerHTML"
 			>
 				<button type="submit">Cancelar</button>
 			</form>

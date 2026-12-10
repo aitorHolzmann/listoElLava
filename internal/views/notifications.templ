@@ -57,21 +57,27 @@ templ ActionFeedbackPage(props ActionFeedbackProps) {
 
 templ ActionFeedbackFragment(props ActionFeedbackProps) {
 	<section data-action-feedback="true">
-		<p role="status">{ props.Notice }</p>
-		if props.WhatsApp != nil {
-			if props.WhatsApp.HasPhone {
-				<p>
-					Aviso para { props.WhatsApp.RecipientPublicLabel }:
-					<a href={ templ.SafeURL(props.WhatsApp.URL) } target="_blank" rel="noopener noreferrer">Abrir WhatsApp</a>
-				</p>
-			} else {
-				<p>{ props.WhatsApp.FallbackNotice }</p>
-			}
-		}
-		if props.BackURL != "" {
-			<p><a href={ templ.SafeURL(props.BackURL) }>Volver</a></p>
-		}
+		@actionFeedbackBody(props.Notice, props.WhatsApp, props.BackURL)
 	</section>
+}
+
+templ actionFeedbackBody(notice string, wa *notify.WhatsAppPrompt, backURL string) {
+	if notice != "" {
+		<p role="status">{ notice }</p>
+	}
+	if wa != nil {
+		if wa.HasPhone {
+			<p>
+				Aviso para { wa.RecipientPublicLabel }:
+				<a href={ templ.SafeURL(wa.URL) } target="_blank" rel="noopener noreferrer">Abrir WhatsApp</a>
+			</p>
+		} else {
+			<p>{ wa.FallbackNotice }</p>
+		}
+	}
+	if backURL != "" {
+		<p><a href={ templ.SafeURL(backURL) }>Volver</a></p>
+	}
 }
 
 templ NotificationsPage(props NotificationsPageProps) {

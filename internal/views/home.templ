@@ -34,6 +34,7 @@ type QueuePanelProps struct {
 	MachineEnabled          bool
 	NextWasherWindow        string
 	CanJoinModule           bool
+	JoinReason              string
 	MyUnstartedWasherTurnID int64
 	Viewer                  *domain.User
 	CurrentTurn             *QueueTurnItem
@@ -114,9 +115,13 @@ templ QueuePanelFragment(props QueuePanelProps) {
 				if props.Viewer == nil {
 					<p><a href="/login">Iniciá sesión para anotarte</a></p>
 				} else if props.CanJoinModule {
-					<form method="post" action={ templ.SafeURL("/modules/" + props.ModuleSlug + "/join") }>
-						<button type="submit">+ Anotame ({ props.NextWasherWindow })</button>
-					</form>
+					if props.JoinReason != "" {
+						<p role="status">{ props.JoinReason }</p>
+					} else {
+						<form method="post" action={ templ.SafeURL("/modules/" + props.ModuleSlug + "/join") }>
+							<button type="submit">+ Anotame ({ props.NextWasherWindow })</button>
+						</form>
+					}
 				} else if !props.Viewer.Active {
 					<p>Tu cuenta está inactiva.</p>
 				} else {
