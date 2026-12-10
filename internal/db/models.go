@@ -3,3 +3,93 @@
 //   sqlc v1.31.1
 
 package db
+
+import (
+	"time"
+)
+
+type Machine struct {
+	ID                   int64  `json:"id"`
+	ModuleID             int64  `json:"module_id"`
+	Kind                 string `json:"kind"`
+	Name                 string `json:"name"`
+	Enabled              bool   `json:"enabled"`
+	CycleDurationMinutes int32  `json:"cycle_duration_minutes"`
+}
+
+type Module struct {
+	ID        int64     `json:"id"`
+	Slug      string    `json:"slug"`
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type Notification struct {
+	ID        int64      `json:"id"`
+	UserID    int64      `json:"user_id"`
+	TurnID    *int64     `json:"turn_id"`
+	Kind      string     `json:"kind"`
+	Message   string     `json:"message"`
+	ReadAt    *time.Time `json:"read_at"`
+	CreatedAt time.Time  `json:"created_at"`
+}
+
+type Session struct {
+	TokenHash []byte    `json:"token_hash"`
+	UserID    int64     `json:"user_id"`
+	ExpiresAt time.Time `json:"expires_at"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type Turn struct {
+	ID                   int64      `json:"id"`
+	MachineID            int64      `json:"machine_id"`
+	UserID               int64      `json:"user_id"`
+	LinkedTurnID         *int64     `json:"linked_turn_id"`
+	ServiceDate          time.Time  `json:"service_date"`
+	QueuePosition        int32      `json:"queue_position"`
+	Status               string     `json:"status"`
+	CycleDurationMinutes int32      `json:"cycle_duration_minutes"`
+	BypassWeeklyLimit    bool       `json:"bypass_weekly_limit"`
+	CreatedByUserID      int64      `json:"created_by_user_id"`
+	ClosedByUserID       *int64     `json:"closed_by_user_id"`
+	CloseReason          *string    `json:"close_reason"`
+	RequestedAt          time.Time  `json:"requested_at"`
+	ReadyAt              *time.Time `json:"ready_at"`
+	StartedAt            *time.Time `json:"started_at"`
+	FinishedAt           *time.Time `json:"finished_at"`
+	CancelledAt          *time.Time `json:"cancelled_at"`
+}
+
+type TurnEvent struct {
+	ID          int64     `json:"id"`
+	TurnID      *int64    `json:"turn_id"`
+	MachineID   int64     `json:"machine_id"`
+	ActorUserID *int64    `json:"actor_user_id"`
+	EventType   string    `json:"event_type"`
+	Payload     []byte    `json:"payload"`
+	OccurredAt  time.Time `json:"occurred_at"`
+}
+
+type TurnSwapRequest struct {
+	ID              int64      `json:"id"`
+	RequesterTurnID int64      `json:"requester_turn_id"`
+	TargetTurnID    int64      `json:"target_turn_id"`
+	Status          string     `json:"status"`
+	CreatedAt       time.Time  `json:"created_at"`
+	ResolvedAt      *time.Time `json:"resolved_at"`
+}
+
+type User struct {
+	ID           int64     `json:"id"`
+	ModuleID     int64     `json:"module_id"`
+	Name         string    `json:"name"`
+	Email        string    `json:"email"`
+	Room         string    `json:"room"`
+	Phone        *string   `json:"phone"`
+	PasswordHash string    `json:"password_hash"`
+	Role         string    `json:"role"`
+	Active       bool      `json:"active"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
