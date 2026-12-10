@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/aitorHolzmann/listoElLava/internal/domain"
 	"github.com/aitorHolzmann/listoElLava/internal/service"
 	"github.com/aitorHolzmann/listoElLava/internal/views"
 )
@@ -20,6 +21,8 @@ type RouterDeps struct {
 	Pinger        DBPinger
 	Auth          *service.AuthService
 	AdminUsers    *service.AdminUserService
+	Queue         *service.QueueService
+	Schedule      domain.Schedule
 	SecureCookies bool
 }
 
@@ -96,6 +99,21 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.HandleFunc("POST /admin/users/{id}", requireAdmin(withMaxBodyBytes(adminH.postUpdateUser)))
 	mux.HandleFunc("POST /admin/users/{id}/reset-password", requireAdmin(withMaxBodyBytes(adminH.postResetPassword)))
 	mux.HandleFunc("POST /admin/users/{id}/toggle-active", requireAdmin(withMaxBodyBytes(adminH.postToggleActive)))
+
+	sched := deps.Schedule
+	if sched.Loc == nil {
+		sched = domain.NewSchedule(time.UTC)
+	}
+	queueH := &queueHandler{
+		logger: logger,
+		queue:  deps.Queue,
+		sched:  sched,
+	}
+	mux.HandleFunc("POST /modules/{slug}/join", requireAuth(withMaxBodyBytes(queueH.postJoin)))
+	mux.HandleFunc("GET /turns/{id}", queueH.getTurn)
+	mux.HandleFunc("POST /turns/{id}/start", requireAuth(withMaxBodyBytes(queueH.postStart)))
+	mux.HandleFunc("POST /turns/{id}/release", requireAuth(withMaxBodyBytes(queueH.postRelease)))
+	mux.HandleFunc("POST /turns/{id}/cancel", requireAuth(withMaxBodyBytes(queueH.postCancel)))
 
 	csrf := http.NewCrossOriginProtection()
 	return withRequestID(logger, withSession(logger, deps.Auth, csrf.Handler(mux)))
