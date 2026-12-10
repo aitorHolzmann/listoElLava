@@ -1,0 +1,12 @@
+# Local environment overrides
+.env
+
+# Build artifacts & local temp files
+bin/
+tmp/
+*.test
+*.out
+coverage.out
+
+# Editor / OS
+.DS_Store

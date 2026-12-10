@@ -1,0 +1,48 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lavadero}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lavadero}
+      POSTGRES_DB: ${POSTGRES_DB:-lavadero}
+    ports:
+      - "5432:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-lavadero} -d $${POSTGRES_DB:-lavadero}"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  app:
+    build:
+      context: .
+      target: dev
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    group_add:
+      - "${DOCKER_GID:-967}"
+    depends_on:
+      db:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      PORT: ${PORT:-8080}
+      TZ: ${TZ:-America/Argentina/Buenos_Aires}
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-lavadero}:${POSTGRES_PASSWORD:-lavadero}@db:5432/${POSTGRES_DB:-lavadero}?sslmode=disable}
+      TESTCONTAINERS_HOST_OVERRIDE: host.docker.internal
+    ports:
+      - "${PORT:-8080}:8080"
+    volumes:
+      - .:/workspace
+      - /var/run/docker.sock:/var/run/docker.sock
+      - go_mod_cache:/go/pkg/mod
+      - go_build_cache:/go/cache
+    command: sleep infinity
+
+volumes:
+  db_data:
+  go_mod_cache:
+  go_build_cache:
