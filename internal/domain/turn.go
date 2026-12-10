@@ -147,15 +147,29 @@ func (t Turn) CanResidentCancel(machine Machine) error {
 	return nil
 }
 
-func (t Turn) CanTakeOver(now time.Time, next Turn, machine Machine) error {
+func (t Turn) CanTakeOver(
+	now time.Time,
+	next Turn,
+	machine Machine,
+	nextLinkedWasher *Turn,
+	sched Schedule,
+) error {
 	if !machine.Enabled {
 		return ErrMachineDisabled
+	}
+	if !sched.IsMachineOpen(now, next.ServiceDate) {
+		return ErrMachineNotOpenYet
 	}
 	if t.Status != StatusRunning || !t.IsOvertime(now) {
 		return ErrNotInOvertime
 	}
 	if next.Status != StatusWaiting || next.MachineID != t.MachineID {
 		return ErrInvalidTransition
+	}
+	if machine.Kind == KindDryer && next.LinkedTurnID != nil {
+		if nextLinkedWasher == nil || (nextLinkedWasher.Status != StatusCompleted && !nextLinkedWasher.IsOvertime(now)) {
+			return ErrInvalidTransition
+		}
 	}
 	return nil
 }

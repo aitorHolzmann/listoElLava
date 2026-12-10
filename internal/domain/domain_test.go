@@ -336,8 +336,8 @@ func TestTurn_TimersOvertimeAndPromotion(t *testing.T) {
 		}
 
 		startedAt := baTime(t, 2026, time.May, 12, 8, 10)
-		runningTurn := domain.Turn{ID: 1, MachineID: 1, UserID: 10, QueuePosition: 1, Status: domain.StatusRunning, StartedAt: &startedAt, CycleDurationMinutes: 45}
-		nextTurn := domain.Turn{ID: 2, MachineID: 1, UserID: 20, QueuePosition: 2, Status: domain.StatusWaiting, CycleDurationMinutes: 45}
+		runningTurn := domain.Turn{ID: 1, MachineID: 1, UserID: 10, ServiceDate: serviceDate, QueuePosition: 1, Status: domain.StatusRunning, StartedAt: &startedAt, CycleDurationMinutes: 45}
+		nextTurn := domain.Turn{ID: 2, MachineID: 1, UserID: 20, ServiceDate: serviceDate, QueuePosition: 2, Status: domain.StatusWaiting, CycleDurationMinutes: 45}
 
 		mid := baTime(t, 2026, time.May, 12, 8, 40)
 		if runningTurn.IsOvertime(mid) {
@@ -346,7 +346,7 @@ func TestTurn_TimersOvertimeAndPromotion(t *testing.T) {
 		if got := runningTurn.TimerKind(mid); got != domain.TimerElapsed {
 			t.Fatalf("TimerKind = %v, want TimerElapsed", got)
 		}
-		if err := runningTurn.CanTakeOver(mid, nextTurn, washer); !errors.Is(err, domain.ErrNotInOvertime) {
+		if err := runningTurn.CanTakeOver(mid, nextTurn, washer, nil, sched); !errors.Is(err, domain.ErrNotInOvertime) {
 			t.Fatalf("CanTakeOver mid-cycle err = %v, want ErrNotInOvertime", err)
 		}
 
@@ -360,8 +360,56 @@ func TestTurn_TimersOvertimeAndPromotion(t *testing.T) {
 		if got := runningTurn.TimerDuration(over); got != 10*time.Minute {
 			t.Fatalf("overtime duration = %v, want 10m", got)
 		}
-		if err := runningTurn.CanTakeOver(over, nextTurn, washer); err != nil {
+		if err := runningTurn.CanTakeOver(over, nextTurn, washer, nil, sched); err != nil {
 			t.Fatalf("CanTakeOver in overtime err = %v, want nil", err)
+		}
+	})
+
+	t.Run("linked dryer takeover requires machine open and linked washer completed or overtime", func(t *testing.T) {
+		prevDay := baTime(t, 2026, time.May, 11, 8, 0)
+		runningDryer := domain.Turn{ID: 10, MachineID: 2, UserID: 10, ServiceDate: prevDay, QueuePosition: 1, Status: domain.StatusRunning, StartedAt: &prevDay, CycleDurationMinutes: 45}
+		nextWasherID := int64(21)
+		linkedNextDryer := domain.Turn{ID: 12, MachineID: 2, UserID: 20, LinkedTurnID: &nextWasherID, ServiceDate: serviceDate, QueuePosition: 2, Status: domain.StatusWaiting, CycleDurationMinutes: 45}
+		standaloneNextDryer := domain.Turn{ID: 13, MachineID: 2, UserID: 20, LinkedTurnID: nil, ServiceDate: serviceDate, QueuePosition: 2, Status: domain.StatusWaiting, CycleDurationMinutes: 45}
+
+		disabledDryer := dryer
+		disabledDryer.Enabled = false
+		overAt0930 := baTime(t, 2026, time.May, 12, 9, 30)
+		completedWasher := &domain.Turn{ID: nextWasherID, ServiceDate: serviceDate, Status: domain.StatusCompleted, CycleDurationMinutes: 45}
+
+		if err := runningDryer.CanTakeOver(overAt0930, linkedNextDryer, disabledDryer, completedWasher, sched); !errors.Is(err, domain.ErrMachineDisabled) {
+			t.Fatalf("disabled dryer err = %v, want ErrMachineDisabled", err)
+		}
+
+		beforeOpen := baTime(t, 2026, time.May, 12, 7, 59)
+		if err := runningDryer.CanTakeOver(beforeOpen, linkedNextDryer, dryer, completedWasher, sched); !errors.Is(err, domain.ErrMachineNotOpenYet) {
+			t.Fatalf("before 08:00 err = %v, want ErrMachineNotOpenYet", err)
+		}
+
+		if err := runningDryer.CanTakeOver(overAt0930, linkedNextDryer, dryer, nil, sched); !errors.Is(err, domain.ErrInvalidTransition) {
+			t.Fatalf("nil linked washer err = %v, want ErrInvalidTransition", err)
+		}
+
+		readyWasher := &domain.Turn{ID: nextWasherID, ServiceDate: serviceDate, Status: domain.StatusReady, CycleDurationMinutes: 45}
+		if err := runningDryer.CanTakeOver(overAt0930, linkedNextDryer, dryer, readyWasher, sched); !errors.Is(err, domain.ErrInvalidTransition) {
+			t.Fatalf("ready linked washer err = %v, want ErrInvalidTransition", err)
+		}
+
+		wStarted := baTime(t, 2026, time.May, 12, 9, 0)
+		midWasher := &domain.Turn{ID: nextWasherID, ServiceDate: serviceDate, Status: domain.StatusRunning, StartedAt: &wStarted, CycleDurationMinutes: 45}
+		if err := runningDryer.CanTakeOver(overAt0930, linkedNextDryer, dryer, midWasher, sched); !errors.Is(err, domain.ErrInvalidTransition) {
+			t.Fatalf("mid-cycle linked washer err = %v, want ErrInvalidTransition", err)
+		}
+
+		overtimeAt0945 := baTime(t, 2026, time.May, 12, 9, 45)
+		if err := runningDryer.CanTakeOver(overtimeAt0945, linkedNextDryer, dryer, midWasher, sched); err != nil {
+			t.Fatalf("overtime linked washer err = %v, want nil", err)
+		}
+		if err := runningDryer.CanTakeOver(overAt0930, linkedNextDryer, dryer, completedWasher, sched); err != nil {
+			t.Fatalf("completed linked washer err = %v, want nil", err)
+		}
+		if err := runningDryer.CanTakeOver(overAt0930, standaloneNextDryer, dryer, nil, sched); err != nil {
+			t.Fatalf("standalone dryer takeover err = %v, want nil", err)
 		}
 	})
 }

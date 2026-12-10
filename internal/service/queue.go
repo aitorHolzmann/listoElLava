@@ -99,21 +99,22 @@ type TurnActions struct {
 }
 
 type TurnDetailView struct {
-	Turn             domain.Turn
-	Machine          domain.Machine
-	Module           domain.Module
-	OwnerPublicLabel string
-	Now              time.Time
-	EstimatedStart   *time.Time
-	EstimatedEnd     *time.Time
-	TimerKind        domain.TimerKind
-	TimerDuration    time.Duration
-	TimerSince       *time.Time
-	IsOvertime       bool
-	LinkedDryerTurn  *domain.Turn
-	LinkedWasherTurn *domain.Turn
-	PrevActiveTurn   *domain.Turn
-	NextActiveTurn   *domain.Turn
+	Turn                       domain.Turn
+	Machine                    domain.Machine
+	Module                     domain.Module
+	OwnerPublicLabel           string
+	Now                        time.Time
+	EstimatedStart             *time.Time
+	EstimatedEnd               *time.Time
+	TimerKind                  domain.TimerKind
+	TimerDuration              time.Duration
+	TimerSince                 *time.Time
+	IsOvertime                 bool
+	LinkedDryerTurn            *domain.Turn
+	LinkedWasherTurn           *domain.Turn
+	PrevActiveTurn             *domain.Turn
+	NextActiveTurn             *domain.Turn
+	NextActiveLinkedWasherTurn *domain.Turn
 }
 
 func (v TurnDetailView) ActionsFor(viewer *domain.User, sched domain.Schedule) TurnActions {
@@ -124,9 +125,9 @@ func (v TurnDetailView) ActionsFor(viewer *domain.User, sched domain.Schedule) T
 
 	var canTakeOver bool
 	if v.Turn.Status == domain.StatusWaiting && v.PrevActiveTurn != nil && viewer.ID == v.Turn.UserID {
-		canTakeOver = v.PrevActiveTurn.CanTakeOver(v.Now, v.Turn, v.Machine) == nil
+		canTakeOver = v.PrevActiveTurn.CanTakeOver(v.Now, v.Turn, v.Machine, v.LinkedWasherTurn, sched) == nil
 	} else if v.Turn.Status == domain.StatusRunning && v.NextActiveTurn != nil && viewer.ID == v.NextActiveTurn.UserID {
-		canTakeOver = v.Turn.CanTakeOver(v.Now, *v.NextActiveTurn, v.Machine) == nil
+		canTakeOver = v.Turn.CanTakeOver(v.Now, *v.NextActiveTurn, v.Machine, v.NextActiveLinkedWasherTurn, sched) == nil
 	}
 
 	canRelease := v.Turn.Status == domain.StatusRunning &&
@@ -460,7 +461,18 @@ func (s *QueueService) StartTurn(ctx context.Context, actor domain.User, turnID 
 
 		domCurrent := s.dbTurnToDomain(currentRow)
 		domNext := s.dbTurnToDomain(nextRow)
-		if err := domCurrent.CanTakeOver(now, domNext, domMachine); err != nil {
+		var nextLinkedWasher *domain.Turn
+		if domMachine.Kind == domain.KindDryer && domNext.LinkedTurnID != nil {
+			lwRow, err := q.GetTurnByID(ctx, *domNext.LinkedTurnID)
+			if err != nil && !db.IsNotFound(err) {
+				return fmt.Errorf("get next linked washer: %w", err)
+			}
+			if err == nil {
+				lw := s.dbTurnToDomain(lwRow)
+				nextLinkedWasher = &lw
+			}
+		}
+		if err := domCurrent.CanTakeOver(now, domNext, domMachine, nextLinkedWasher, s.sched); err != nil {
 			return err
 		}
 
@@ -1002,7 +1014,7 @@ func (s *QueueService) GetTurnDetail(ctx context.Context, turnID int64) (TurnDet
 			}
 		}
 
-		var linkedDryer, linkedWasher *domain.Turn
+		var linkedDryer, linkedWasher, nextLinkedWasher *domain.Turn
 		if domMachine.Kind == domain.KindWasher {
 			ldRow, err := q.GetTurnByLinkedTurnID(ctx, &domTurn.ID)
 			if err != nil && !db.IsNotFound(err) {
@@ -1012,33 +1024,46 @@ func (s *QueueService) GetTurnDetail(ctx context.Context, turnID int64) (TurnDet
 				d := s.dbTurnToDomain(ldRow)
 				linkedDryer = &d
 			}
-		} else if domTurn.LinkedTurnID != nil {
-			lwRow, err := q.GetTurnByID(ctx, *domTurn.LinkedTurnID)
-			if err != nil && !db.IsNotFound(err) {
-				return fmt.Errorf("get linked washer: %w", err)
+		} else {
+			if domTurn.LinkedTurnID != nil {
+				lwRow, err := q.GetTurnByID(ctx, *domTurn.LinkedTurnID)
+				if err != nil && !db.IsNotFound(err) {
+					return fmt.Errorf("get linked washer: %w", err)
+				}
+				if err == nil {
+					w := s.dbTurnToDomain(lwRow)
+					linkedWasher = &w
+				}
 			}
-			if err == nil {
-				w := s.dbTurnToDomain(lwRow)
-				linkedWasher = &w
+			if nextActive != nil && nextActive.LinkedTurnID != nil {
+				nlwRow, err := q.GetTurnByID(ctx, *nextActive.LinkedTurnID)
+				if err != nil && !db.IsNotFound(err) {
+					return fmt.Errorf("get next active linked washer: %w", err)
+				}
+				if err == nil {
+					nw := s.dbTurnToDomain(nlwRow)
+					nextLinkedWasher = &nw
+				}
 			}
 		}
 
 		view = TurnDetailView{
-			Turn:             domTurn,
-			Machine:          domMachine,
-			Module:           dbModuleToDomain(modRow),
-			OwnerPublicLabel: domain.FormatPublicLabel(ownerRow.Name, ownerRow.Room),
-			Now:              now,
-			EstimatedStart:   estStart,
-			EstimatedEnd:     estEnd,
-			TimerKind:        domTurn.TimerKind(now),
-			TimerDuration:    domTurn.TimerDuration(now),
-			TimerSince:       timerSinceFor(domTurn, now),
-			IsOvertime:       domTurn.IsOvertime(now),
-			LinkedDryerTurn:  linkedDryer,
-			LinkedWasherTurn: linkedWasher,
-			PrevActiveTurn:   prevActive,
-			NextActiveTurn:   nextActive,
+			Turn:                       domTurn,
+			Machine:                    domMachine,
+			Module:                     dbModuleToDomain(modRow),
+			OwnerPublicLabel:           domain.FormatPublicLabel(ownerRow.Name, ownerRow.Room),
+			Now:                        now,
+			EstimatedStart:             estStart,
+			EstimatedEnd:               estEnd,
+			TimerKind:                  domTurn.TimerKind(now),
+			TimerDuration:              domTurn.TimerDuration(now),
+			TimerSince:                 timerSinceFor(domTurn, now),
+			IsOvertime:                 domTurn.IsOvertime(now),
+			LinkedDryerTurn:            linkedDryer,
+			LinkedWasherTurn:           linkedWasher,
+			PrevActiveTurn:             prevActive,
+			NextActiveTurn:             nextActive,
+			NextActiveLinkedWasherTurn: nextLinkedWasher,
 		}
 		return nil
 	})
