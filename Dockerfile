@@ -2,12 +2,17 @@
 
 FROM golang:1.26-bookworm AS dev
 
+ARG TARGETARCH=amd64
+ARG GOLANGCI_LINT_VERSION=2.16.0
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     git \
     tzdata \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -fsSL "https://github.com/golangci/golangci-lint/releases/download/v${GOLANGCI_LINT_VERSION}/golangci-lint-${GOLANGCI_LINT_VERSION}-linux-${TARGETARCH}.tar.gz" \
+    | tar -xz -C /usr/local/bin --strip-components=1 "golangci-lint-${GOLANGCI_LINT_VERSION}-linux-${TARGETARCH}/golangci-lint"
 
 ENV GOPATH=/go \
     GOMODCACHE=/go/pkg/mod \
