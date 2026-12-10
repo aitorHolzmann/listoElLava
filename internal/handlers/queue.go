@@ -31,7 +31,7 @@ func (h *queueHandler) postJoin(w http.ResponseWriter, r *http.Request) {
 
 	res, err := h.queue.BookWasher(r.Context(), user, slug)
 	if err != nil {
-		writeQueueError(w, h.logger, r, err)
+		h.writeQueueError(w, r, err)
 		return
 	}
 
@@ -51,7 +51,7 @@ func (h *queueHandler) getTurn(w http.ResponseWriter, r *http.Request) {
 
 	detail, err := h.queue.GetTurnDetail(r.Context(), turnID)
 	if err != nil {
-		writeQueueError(w, h.logger, r, err)
+		h.writeQueueError(w, r, err)
 		return
 	}
 
@@ -86,7 +86,7 @@ func (h *queueHandler) postStart(w http.ResponseWriter, r *http.Request) {
 
 	res, err := h.queue.StartTurn(r.Context(), user, turnID)
 	if err != nil {
-		writeQueueError(w, h.logger, r, err)
+		h.writeQueueError(w, r, err)
 		return
 	}
 
@@ -107,18 +107,13 @@ func (h *queueHandler) postRelease(w http.ResponseWriter, r *http.Request) {
 
 	res, err := h.queue.ReleaseTurn(r.Context(), user, turnID)
 	if err != nil {
-		writeQueueError(w, h.logger, r, err)
+		h.writeQueueError(w, r, err)
 		return
 	}
 
 	turnURL := "/turns/" + strconv.FormatInt(res.ReleasedTurn.ID, 10)
 	if isHTMX(r) {
-		renderComponent(w, h.logger, r, http.StatusOK, views.ActionFeedbackFragment(views.ActionFeedbackProps{
-			Title:    "Turno liberado",
-			Notice:   "Turno marcado como libre.",
-			BackURL:  turnURL,
-			WhatsApp: res.WhatsApp,
-		}))
+		h.renderTurnCardAfterAction(w, r, res.ReleasedTurn.ID, "Turno marcado como libre.", res.WhatsApp)
 		return
 	}
 
@@ -139,18 +134,13 @@ func (h *queueHandler) postCancel(w http.ResponseWriter, r *http.Request) {
 
 	res, err := h.queue.CancelTurn(r.Context(), user, turnID)
 	if err != nil {
-		writeQueueError(w, h.logger, r, err)
+		h.writeQueueError(w, r, err)
 		return
 	}
 
 	turnURL := "/turns/" + strconv.FormatInt(res.CancelledTurn.ID, 10)
 	if isHTMX(r) {
-		renderComponent(w, h.logger, r, http.StatusOK, views.ActionFeedbackFragment(views.ActionFeedbackProps{
-			Title:    "Turno cancelado",
-			Notice:   "Turno cancelado.",
-			BackURL:  turnURL,
-			WhatsApp: res.WhatsApp,
-		}))
+		h.renderTurnCardAfterAction(w, r, res.CancelledTurn.ID, "Turno cancelado.", res.WhatsApp)
 		return
 	}
 
@@ -171,7 +161,7 @@ func (h *queueHandler) postNudge(w http.ResponseWriter, r *http.Request) {
 
 	res, err := h.queue.NudgeOvertime(r.Context(), user, turnID)
 	if err != nil {
-		writeQueueError(w, h.logger, r, err)
+		h.writeQueueError(w, r, err)
 		return
 	}
 
@@ -267,44 +257,83 @@ func formatDurationMMSS(d time.Duration) string {
 	return fmt.Sprintf("%02d:%02d", minutes, seconds)
 }
 
-func writeQueueError(w http.ResponseWriter, logger *slog.Logger, r *http.Request, err error) {
+// writeQueueError renders a queue action failure as the app's HTML feedback
+// view (fragment for HTMX requests, full page otherwise) instead of plain text,
+// preserving the original status codes and Spanish messages.
+func (h *queueHandler) writeQueueError(w http.ResponseWriter, r *http.Request, err error) {
+	status, msg := 0, ""
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
-		http.Error(w, "turno o módulo no encontrado", http.StatusNotFound)
+		status, msg = http.StatusNotFound, "turno o módulo no encontrado"
 	case errors.Is(err, domain.ErrForbidden):
-		http.Error(w, "acción no permitida", http.StatusForbidden)
+		status, msg = http.StatusForbidden, "acción no permitida"
 	case errors.Is(err, domain.ErrUserInactive):
-		http.Error(w, "tu cuenta está inactiva", http.StatusForbidden)
+		status, msg = http.StatusForbidden, "tu cuenta está inactiva"
 	case errors.Is(err, domain.ErrOutsideOperatingDays):
-		http.Error(w, "solo se opera de lunes a viernes", http.StatusUnprocessableEntity)
+		status, msg = http.StatusUnprocessableEntity, "solo se opera de lunes a viernes"
 	case errors.Is(err, domain.ErrBookingClosed):
-		http.Error(w, "la reserva abre a las 06:00", http.StatusUnprocessableEntity)
+		status, msg = http.StatusUnprocessableEntity, "la reserva abre a las 06:00"
 	case errors.Is(err, domain.ErrCutoffExceeded):
-		http.Error(w, "el horario estimado supera el límite de las 19:59", http.StatusUnprocessableEntity)
+		status, msg = http.StatusUnprocessableEntity, "el horario estimado supera el límite de las 19:59"
 	case errors.Is(err, domain.ErrMachineDisabled):
-		http.Error(w, "la máquina está deshabilitada", http.StatusUnprocessableEntity)
+		status, msg = http.StatusUnprocessableEntity, "la máquina está deshabilitada"
 	case errors.Is(err, domain.ErrDryerDirectBookingForbidden):
-		http.Error(w, "no podés anotarte directo al secarropas", http.StatusUnprocessableEntity)
+		status, msg = http.StatusUnprocessableEntity, "no podés anotarte directo al secarropas"
 	case errors.Is(err, domain.ErrMachineNotOpenYet):
-		http.Error(w, "la máquina habilita el inicio desde las 08:00", http.StatusUnprocessableEntity)
+		status, msg = http.StatusUnprocessableEntity, "la máquina habilita el inicio desde las 08:00"
 	case errors.Is(err, domain.ErrNotInOvertime):
-		http.Error(w, "el turno actual todavía está dentro de su tiempo", http.StatusUnprocessableEntity)
+		status, msg = http.StatusUnprocessableEntity, "el turno actual todavía está dentro de su tiempo"
 	case errors.Is(err, domain.ErrNudgeCooldown):
 		w.Header().Set("Retry-After", strconv.Itoa(int(domain.NudgeCooldown.Seconds())))
-		http.Error(w, "ya enviaste un aviso recientemente; esperá unos minutos antes de volver a avisar", http.StatusTooManyRequests)
+		status, msg = http.StatusTooManyRequests, "ya enviaste un aviso recientemente; esperá unos minutos antes de volver a avisar"
 	case errors.Is(err, domain.ErrWeeklyQuotaExceeded):
-		http.Error(w, "ya utilizaste tu turno semanal de lavarropas", http.StatusConflict)
+		status, msg = http.StatusConflict, "ya utilizaste tu turno semanal de lavarropas"
 	case errors.Is(err, domain.ErrAlreadyQueuedOnMachine):
-		http.Error(w, "ya tenés un turno activo en esta máquina", http.StatusConflict)
+		status, msg = http.StatusConflict, "ya tenés un turno activo en esta máquina"
 	case errors.Is(err, domain.ErrInvalidTransition), errors.Is(err, domain.ErrConflict):
-		http.Error(w, "el estado del turno cambió y no permite esta acción", http.StatusConflict)
+		status, msg = http.StatusConflict, "el estado del turno cambió y no permite esta acción"
 	case errors.Is(err, domain.ErrValidation):
-		http.Error(w, "datos inválidos", http.StatusBadRequest)
+		status, msg = http.StatusBadRequest, "datos inválidos"
 	default:
-		logger.ErrorContext(r.Context(), "queue handler error",
+		h.logger.ErrorContext(r.Context(), "queue handler error",
 			slog.String("request_id", RequestIDFromContext(r.Context())),
 			slog.String("error", err.Error()),
 		)
-		http.Error(w, "error interno del servidor", http.StatusInternalServerError)
+		status, msg = http.StatusInternalServerError, "error interno del servidor"
 	}
+
+	var viewerPtr *domain.User
+	if viewer, ok := UserFromContext(r.Context()); ok {
+		viewerPtr = &viewer
+	}
+	props := views.ActionFeedbackProps{
+		Title:       "Error",
+		Notice:      msg,
+		BackURL:     "/",
+		Viewer:      viewerPtr,
+		UnreadCount: unreadCountFor(r.Context(), h.logger, r, h.notifications, viewerPtr),
+	}
+	if isHTMX(r) {
+		renderComponent(w, h.logger, r, status, views.ActionFeedbackFragment(props))
+		return
+	}
+	renderComponent(w, h.logger, r, status, views.ActionFeedbackPage(props))
+}
+
+// renderTurnCardAfterAction re-renders the whole turn card after a state-changing
+// HTMX action so the page never mixes the new feedback with stale status or buttons.
+func (h *queueHandler) renderTurnCardAfterAction(w http.ResponseWriter, r *http.Request, turnID int64, notice string, wa *notify.WhatsAppPrompt) {
+	detail, err := h.queue.GetTurnDetail(r.Context(), turnID)
+	if err != nil {
+		h.writeQueueError(w, r, err)
+		return
+	}
+	var viewerPtr *domain.User
+	if viewer, ok := UserFromContext(r.Context()); ok {
+		viewerPtr = &viewer
+	}
+	props := h.buildTurnDetailProps(r, detail, viewerPtr)
+	props.Notice = notice
+	props.WhatsApp = wa
+	renderComponent(w, h.logger, r, http.StatusOK, views.TurnDetailFragment(props))
 }

@@ -978,6 +978,65 @@ func (s *QueueService) NudgeOvertime(ctx context.Context, actor domain.User, tur
 	return res, nil
 }
 
+// JoinEligibility reports whether a resident may book the washer of a module.
+// It returns nil when the viewer can join, or the domain error explaining the
+// block: ErrWeeklyQuotaExceeded when the weekly washer quota is used, or
+// ErrAlreadyQueuedOnMachine when the viewer already holds an active turn there.
+func (s *QueueService) JoinEligibility(ctx context.Context, actor domain.User, moduleSlug string) error {
+	if actor.ID <= 0 {
+		return domain.ErrForbidden
+	}
+	if !actor.Active {
+		return domain.ErrUserInactive
+	}
+
+	q := s.store.Queries()
+	modRow, err := q.GetModuleBySlug(ctx, moduleSlug)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return domain.ErrNotFound
+		}
+		return fmt.Errorf("get module: %w", err)
+	}
+	if actor.ModuleID != modRow.ID {
+		return domain.ErrForbidden
+	}
+
+	washerRow, _, err := loadModuleMachines(ctx, q, modRow.ID)
+	if err != nil {
+		return err
+	}
+
+	now := s.clock()
+
+	// Mirror domain.CanResidentBook ordering: an active turn on the machine is
+	// the immediate reason; the weekly quota only applies once no turn is held.
+	hasActive, err := q.HasActiveTurnOnMachine(ctx, db.HasActiveTurnOnMachineParams{
+		MachineID: washerRow.ID,
+		UserID:    actor.ID,
+	})
+	if err != nil {
+		return fmt.Errorf("check active turn on washer: %w", err)
+	}
+	if hasActive {
+		return domain.ErrAlreadyQueuedOnMachine
+	}
+
+	mon, fri := s.sched.WeekBounds(now)
+	weeklyCount, err := q.CountWeeklyWasherTurns(ctx, db.CountWeeklyWasherTurnsParams{
+		UserID:    actor.ID,
+		StartDate: dateParam(mon),
+		EndDate:   dateParam(fri),
+	})
+	if err != nil {
+		return fmt.Errorf("count weekly washer turns: %w", err)
+	}
+	if weeklyCount > 0 {
+		return domain.ErrWeeklyQuotaExceeded
+	}
+	return nil
+}
+
 func (s *QueueService) GetModuleQueue(ctx context.Context, moduleSlug string) (ModuleQueueView, error) {
 	now := s.clock()
 	var view ModuleQueueView

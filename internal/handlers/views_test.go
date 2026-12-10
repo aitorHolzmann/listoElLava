@@ -275,7 +275,8 @@ func TestHomeQueueAndViews_Integration(t *testing.T) {
 		t.Fatalf("HTMX GET / fragment missing expected markers: %s", hxHomeBody)
 	}
 
-	// 2. Authenticated resident (u2) sees + Anotame window, swap forms, pending swap box, nav badge, and NO private data.
+	// 2. Authenticated resident (u2) holds an active turn, so the join CTA is
+	// replaced by the eligibility reason; swap forms, pending swap box, nav badge, and NO private data remain.
 	u2Req := httptest.NewRequest(http.MethodGet, "/?module=modulo-1&machine=washer", nil)
 	u2Req.AddCookie(u2Cookie)
 	u2Rec := httptest.NewRecorder()
@@ -286,8 +287,7 @@ func TestHomeQueueAndViews_Integration(t *testing.T) {
 	u2Body := u2Rec.Body.String()
 	for _, want := range []string{
 		`id="nav-unread-badge"`,
-		`action="/modules/modulo-1/join"`,
-		`+ Anotame (`,
+		"Ya tenés un turno activo en el lavarropas",
 		`action="/swaps"`,
 		"Pedir intercambio",
 		"Aceptar",
@@ -296,6 +296,9 @@ func TestHomeQueueAndViews_Integration(t *testing.T) {
 		if !strings.Contains(u2Body, want) {
 			t.Fatalf("u2 GET / missing %q in:\n%s", want, u2Body)
 		}
+	}
+	if strings.Contains(u2Body, `action="/modules/modulo-1/join"`) || strings.Contains(u2Body, "+ Anotame (") {
+		t.Fatalf("u2 GET / should hide + Anotame CTA while holding an active turn:\n%s", u2Body)
 	}
 	for _, secret := range []string{"ana-private@views.test", "5491111111111", "https://wa.me/"} {
 		if strings.Contains(u2Body, secret) {
@@ -530,5 +533,149 @@ func TestHomeQueueAndViews_Integration(t *testing.T) {
 	router.ServeHTTP(b2RunRec, b2RunReq)
 	if !strings.Contains(b2RunRec.Body.String(), `data-timer-kind="elapsed"`) {
 		t.Fatalf("running turn missing elapsed timer kind: %s", b2RunRec.Body.String())
+	}
+}
+
+// TestHomeJoinCTA_Eligibility_Integration pins S1: the "+ Anotame" CTA only
+// renders when the viewer can actually book; otherwise a visible reason replaces it.
+func TestHomeJoinCTA_Eligibility_Integration(t *testing.T) {
+	store := setupHandlerTestStore(t)
+	ctx := context.Background()
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+
+	loc, err := time.LoadLocation("America/Argentina/Buenos_Aires")
+	if err != nil {
+		t.Fatalf("load tz: %v", err)
+	}
+	clk := &handlerClock{now: time.Date(2026, 5, 12, 8, 0, 0, 0, loc)}
+	sched := domain.NewSchedule(loc)
+
+	inApp := notify.NewInAppNotifier(store, clk.Now)
+	authSvc := service.NewAuthService(store, clk.Now, "549")
+	adminUserSvc := service.NewAdminUserService(store, clk.Now, "549")
+	queueSvc := service.NewQueueService(store, sched, clk.Now)
+	queueSvc.SetNotifier(inApp)
+	swapSvc := service.NewSwapService(store, sched, clk.Now, inApp)
+	notifSvc := service.NewNotificationService(store, clk.Now)
+	adminQueueSvc := service.NewAdminQueueService(store, sched, clk.Now)
+
+	if err := authSvc.BootstrapAdmin(ctx, "admin@cta.test", "AdminPass123"); err != nil {
+		t.Fatalf("BootstrapAdmin: %v", err)
+	}
+	adminRow, err := store.Queries().GetUserByEmailLower(ctx, "admin@cta.test")
+	if err != nil {
+		t.Fatalf("get admin: %v", err)
+	}
+	admin := domain.User{ID: adminRow.ID, ModuleID: adminRow.ModuleID, Role: domain.RoleAdmin, Active: true}
+
+	mods, err := adminUserSvc.ListModules(ctx)
+	if err != nil {
+		t.Fatalf("ListModules: %v", err)
+	}
+
+	ana, anaPass, err := adminUserSvc.CreateUser(ctx, admin, service.CreateUserInput{
+		Name: "Ana Cta", Email: "ana-cta@test.local", ModuleID: mods[0].ID, Room: "1A", Role: domain.RoleResident,
+	})
+	if err != nil {
+		t.Fatalf("create ana: %v", err)
+	}
+	beto, betoPass, err := adminUserSvc.CreateUser(ctx, admin, service.CreateUserInput{
+		Name: "Beto Cta", Email: "beto-cta@test.local", ModuleID: mods[0].ID, Room: "2B", Role: domain.RoleResident,
+	})
+	if err != nil {
+		t.Fatalf("create beto: %v", err)
+	}
+	cara, caraPass, err := adminUserSvc.CreateUser(ctx, admin, service.CreateUserInput{
+		Name: "Cara Cta", Email: "cara-cta@test.local", ModuleID: mods[0].ID, Room: "3C", Role: domain.RoleResident,
+	})
+	if err != nil {
+		t.Fatalf("create cara: %v", err)
+	}
+
+	router := handlers.NewRouter(handlers.RouterDeps{
+		Logger:        logger,
+		Pinger:        store,
+		Auth:          authSvc,
+		AdminUsers:    adminUserSvc,
+		Queue:         queueSvc,
+		Swaps:         swapSvc,
+		Notifications: notifSvc,
+		AdminQueue:    adminQueueSvc,
+		Schedule:      sched,
+		SecureCookies: true,
+	})
+
+	login := func(email, pass string) *http.Cookie {
+		form := url.Values{"email": {email}, "password": {pass}}
+		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("login %s = %d", email, rec.Code)
+		}
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == handlers.SessionCookieName {
+				return c
+			}
+		}
+		t.Fatalf("missing cookie for %s", email)
+		return nil
+	}
+
+	anaCookie := login(ana.Email, anaPass)
+	betoCookie := login(beto.Email, betoPass)
+	caraCookie := login(cara.Email, caraPass)
+
+	// Ana uses her weekly quota: book -> start -> release (completed counts toward quota, no active turn left).
+	anaBook, err := queueSvc.BookWasher(ctx, ana, mods[0].Slug)
+	if err != nil {
+		t.Fatalf("ana book: %v", err)
+	}
+	if _, err := queueSvc.StartTurn(ctx, ana, anaBook.WasherTurn.ID); err != nil {
+		t.Fatalf("ana start: %v", err)
+	}
+	if _, err := queueSvc.ReleaseTurn(ctx, ana, anaBook.WasherTurn.ID); err != nil {
+		t.Fatalf("ana release: %v", err)
+	}
+
+	// Beto holds an active waiting turn.
+	if _, err := queueSvc.BookWasher(ctx, beto, mods[0].Slug); err != nil {
+		t.Fatalf("beto book: %v", err)
+	}
+
+	getHome := func(cookie *http.Cookie) string {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET / status = %d", rec.Code)
+		}
+		return rec.Body.String()
+	}
+
+	// Weekly quota used -> reason shown, no CTA.
+	anaBody := getHome(anaCookie)
+	if !strings.Contains(anaBody, "Ya usaste tu turno semanal de lavarropas") {
+		t.Fatalf("ana home missing weekly-quota reason: %s", anaBody)
+	}
+	if strings.Contains(anaBody, "+ Anotame") {
+		t.Fatalf("ana home should not show + Anotame with quota used: %s", anaBody)
+	}
+
+	// Active turn on washer -> reason shown, no CTA.
+	betoBody := getHome(betoCookie)
+	if !strings.Contains(betoBody, "Ya tenés un turno activo en el lavarropas") {
+		t.Fatalf("beto home missing active-turn reason: %s", betoBody)
+	}
+	if strings.Contains(betoBody, "+ Anotame") {
+		t.Fatalf("beto home should not show + Anotame with active turn: %s", betoBody)
+	}
+
+	// Eligible viewer -> CTA shown.
+	caraBody := getHome(caraCookie)
+	if !strings.Contains(caraBody, "+ Anotame") {
+		t.Fatalf("cara home missing + Anotame CTA: %s", caraBody)
 	}
 }
