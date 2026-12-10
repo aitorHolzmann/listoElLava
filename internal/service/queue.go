@@ -1219,6 +1219,68 @@ func (s *QueueService) GetTurnDetail(ctx context.Context, turnID int64) (TurnDet
 	return view, nil
 }
 
+// GetTurnOwnerPhoneForAdmin returns the turn owner's normalized phone only for active admins.
+func (s *QueueService) GetTurnOwnerPhoneForAdmin(ctx context.Context, actor domain.User, turnID int64) (string, error) {
+	if !actor.IsAdmin() || !actor.Active {
+		return "", domain.ErrForbidden
+	}
+	if turnID <= 0 {
+		return "", domain.ErrNotFound
+	}
+	turnRow, err := s.store.Queries().GetTurnByID(ctx, turnID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return "", domain.ErrNotFound
+		}
+		return "", fmt.Errorf("get turn for admin phone: %w", err)
+	}
+	ownerRow, err := s.store.Queries().GetUserByID(ctx, turnRow.UserID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return "", domain.ErrNotFound
+		}
+		return "", fmt.Errorf("get turn owner for admin phone: %w", err)
+	}
+	if ownerRow.Phone == nil {
+		return "", nil
+	}
+	return *ownerRow.Phone, nil
+}
+
+// GetModuleTurnPhonesForAdmin returns a turn_id -> normalized_phone map only for active admins.
+func (s *QueueService) GetModuleTurnPhonesForAdmin(ctx context.Context, actor domain.User, moduleID int64) (map[int64]string, error) {
+	if !actor.IsAdmin() || !actor.Active {
+		return nil, domain.ErrForbidden
+	}
+	if moduleID <= 0 {
+		return nil, domain.ErrValidation
+	}
+	turns, err := s.store.Queries().ListActiveTurnsByModule(ctx, moduleID)
+	if err != nil {
+		return nil, fmt.Errorf("list active module turns for admin phones: %w", err)
+	}
+	if len(turns) == 0 {
+		return map[int64]string{}, nil
+	}
+	users, err := s.store.Queries().ListUsers(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list users for admin phones: %w", err)
+	}
+	userPhones := make(map[int64]string, len(users))
+	for _, u := range users {
+		if u.Phone != nil && *u.Phone != "" {
+			userPhones[u.ID] = *u.Phone
+		}
+	}
+	out := make(map[int64]string, len(turns))
+	for _, t := range turns {
+		if phone, ok := userPhones[t.UserID]; ok {
+			out[t.ID] = phone
+		}
+	}
+	return out, nil
+}
+
 type lockedTurnContext struct {
 	actor   db.User
 	turn    db.Turn

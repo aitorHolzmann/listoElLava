@@ -7,158 +7,270 @@ import (
 )
 
 type LoginPageProps struct {
-	Error string
+	Error       string
+	Viewer      *domain.User
+	UnreadCount int64
 }
 
 type ProfilePageProps struct {
-	User   domain.User
-	Notice string
-	Error  string
+	User        domain.User
+	UnreadCount int64
+	Notice      string
+	Error       string
+}
+
+type AdminTurnView struct {
+	TurnID          int64
+	QueuePosition   int
+	PublicLabel     string
+	Status          string
+	EstimatedWindow string
+}
+
+type AdminMachineView struct {
+	Machine           domain.Machine
+	Turns             []AdminTurnView
+	ReorderDefaultIDs string
+	HasReorderable    bool
+}
+
+type AdminModuleQueueView struct {
+	Module domain.Module
+	Washer AdminMachineView
+	Dryer  AdminMachineView
 }
 
 type AdminUsersPageProps struct {
 	Users           []domain.User
 	Modules         []domain.Module
+	ModuleQueues    []AdminModuleQueueView
 	OneTimePassword string
 	Notice          string
 	Error           string
+	Viewer          *domain.User
+	UnreadCount     int64
 }
 
 templ LoginPage(props LoginPageProps) {
-	<!DOCTYPE html>
-	<html lang="es">
-		<head>
-			<meta charset="utf-8"/>
-			<meta name="viewport" content="width=device-width, initial-scale=1"/>
-			<title>Iniciar sesión — listoElLava</title>
-		</head>
-		<body>
-			<main>
-				<h1>Iniciar sesión</h1>
-				if props.Error != "" {
-					<p role="alert">{ props.Error }</p>
-				}
-				<form method="post" action="/login">
-					<label>Email <input type="email" name="email" required/></label>
-					<label>Contraseña <input type="password" name="password" required/></label>
-					<button type="submit">Entrar</button>
-				</form>
-			</main>
-		</body>
-	</html>
+	@Layout("Iniciar sesión — listoElLava", props.Viewer, props.UnreadCount) {
+		<h1>Iniciar sesión</h1>
+		if props.Error != "" {
+			<p role="alert">{ props.Error }</p>
+		}
+		<form method="post" action="/login">
+			<label>Email <input type="email" name="email" required/></label>
+			<label>Contraseña <input type="password" name="password" required/></label>
+			<button type="submit">Entrar</button>
+		</form>
+	}
 }
 
 templ ProfilePage(props ProfilePageProps) {
-	<!DOCTYPE html>
-	<html lang="es">
-		<head>
-			<meta charset="utf-8"/>
-			<meta name="viewport" content="width=device-width, initial-scale=1"/>
-			<title>Mi perfil — listoElLava</title>
-		</head>
-		<body>
-			<main>
-				<h1>Mi perfil</h1>
-				if props.Notice != "" {
-					<p>{ props.Notice }</p>
-				}
-				if props.Error != "" {
-					<p role="alert">{ props.Error }</p>
-				}
-				<p>Nombre: { props.User.Name } | Habitación: { props.User.Room } | Teléfono: { props.User.Phone }</p>
-				<form method="post" action="/profile">
-					<label>Nombre <input type="text" name="name" value={ props.User.Name } required/></label>
-					<label>Teléfono <input type="text" name="phone" value={ props.User.Phone }/></label>
-					<button type="submit">Guardar perfil</button>
-				</form>
-				<form method="post" action="/profile/password">
-					<label>Contraseña actual <input type="password" name="current_password" required/></label>
-					<label>Nueva contraseña <input type="password" name="new_password" required minlength="6"/></label>
-					<button type="submit">Cambiar contraseña</button>
-				</form>
-				<form method="post" action="/logout">
-					<button type="submit">Cerrar sesión</button>
-				</form>
-			</main>
-		</body>
-	</html>
+	@Layout("Mi perfil — listoElLava", &props.User, props.UnreadCount) {
+		<h1>Mi perfil</h1>
+		if props.Notice != "" {
+			<p>{ props.Notice }</p>
+		}
+		if props.Error != "" {
+			<p role="alert">{ props.Error }</p>
+		}
+		<p>Nombre: { props.User.Name } | Habitación: { props.User.Room } | Teléfono: { props.User.Phone }</p>
+		<form method="post" action="/profile">
+			<label>Nombre <input type="text" name="name" value={ props.User.Name } required/></label>
+			<label>Teléfono <input type="text" name="phone" value={ props.User.Phone }/></label>
+			<button type="submit">Guardar perfil</button>
+		</form>
+		<form method="post" action="/profile/password">
+			<label>Contraseña actual <input type="password" name="current_password" required/></label>
+			<label>Nueva contraseña <input type="password" name="new_password" required minlength="6"/></label>
+			<button type="submit">Cambiar contraseña</button>
+		</form>
+		<form method="post" action="/logout">
+			<button type="submit">Cerrar sesión</button>
+		</form>
+	}
 }
 
 templ AdminUsersPage(props AdminUsersPageProps) {
-	<!DOCTYPE html>
-	<html lang="es">
-		<head>
-			<meta charset="utf-8"/>
-			<meta name="viewport" content="width=device-width, initial-scale=1"/>
-			<title>Administración — listoElLava</title>
-		</head>
-		<body>
-			<main>
-				<h1>Administración de usuarios</h1>
-				if props.Notice != "" {
-					<p>{ props.Notice }</p>
-				}
-				if props.OneTimePassword != "" {
-					<p data-initial-password={ props.OneTimePassword }>
-						Contraseña generada (se muestra una sola vez): <strong>{ props.OneTimePassword }</strong>
-					</p>
-				}
-				if props.Error != "" {
-					<p role="alert">{ props.Error }</p>
-				}
-				<section>
-					<h2>Crear usuario</h2>
-					<form method="post" action="/admin/users">
-						<label>Nombre <input type="text" name="name" required/></label>
-						<label>Email <input type="email" name="email" required/></label>
-						<label>
-							Módulo
-							<select name="module_id">
-								for _, m := range props.Modules {
-									<option value={ strconv.FormatInt(m.ID, 10) }>{ m.Name }</option>
-								}
-							</select>
-						</label>
-						<label>Habitación <input type="text" name="room" required/></label>
-						<label>Teléfono <input type="text" name="phone"/></label>
-						<label>
-							Rol
-							<select name="role">
-								<option value="resident">resident</option>
-								<option value="admin">admin</option>
-							</select>
-						</label>
-						<button type="submit">Crear usuario</button>
-					</form>
-				</section>
-				<section>
-					<h2>Usuarios</h2>
-					<ul>
-						for _, u := range props.Users {
-							<li>
-								{ u.Name } ({ u.Room }) — { u.Email } — { string(u.Role) } —
-								if u.Active {
-									Activo
-								} else {
-									Inactivo
-								}
-								<form method="post" action={ templ.SafeURL("/admin/users/" + strconv.FormatInt(u.ID, 10) + "/reset-password") }>
-									<button type="submit">Resetear contraseña</button>
-								</form>
-								<form method="post" action={ templ.SafeURL("/admin/users/" + strconv.FormatInt(u.ID, 10) + "/toggle-active") }>
-									if u.Active {
-										<input type="hidden" name="active" value="false"/>
-										<button type="submit">Desactivar</button>
-									} else {
-										<input type="hidden" name="active" value="true"/>
-										<button type="submit">Reactivar</button>
-									}
-								</form>
-							</li>
+	@Layout("Administración — listoElLava", props.Viewer, props.UnreadCount) {
+		<h1>Administración</h1>
+		if props.Notice != "" {
+			<p>{ props.Notice }</p>
+		}
+		if props.OneTimePassword != "" {
+			<p data-initial-password={ props.OneTimePassword }>
+				Contraseña generada (se muestra una sola vez): <strong>{ props.OneTimePassword }</strong>
+			</p>
+		}
+		if props.Error != "" {
+			<p role="alert">{ props.Error }</p>
+		}
+		<section>
+			<h2>Crear usuario</h2>
+			<form method="post" action="/admin/users">
+				<label>Nombre <input type="text" name="name" required/></label>
+				<label>Email <input type="email" name="email" required/></label>
+				<label>
+					Módulo
+					<select name="module_id">
+						for _, m := range props.Modules {
+							<option value={ strconv.FormatInt(m.ID, 10) }>{ m.Name }</option>
 						}
-					</ul>
+					</select>
+				</label>
+				<label>Habitación <input type="text" name="room" required/></label>
+				<label>Teléfono <input type="text" name="phone"/></label>
+				<label>
+					Rol
+					<select name="role">
+						<option value="resident">resident</option>
+						<option value="admin">admin</option>
+					</select>
+				</label>
+				<button type="submit">Crear usuario</button>
+			</form>
+		</section>
+		<section>
+			<h2>Usuarios</h2>
+			<ul>
+				for _, u := range props.Users {
+					<li>
+						<div>
+							{ u.Name } ({ u.Room }) — { u.Email } — { string(u.Role) } —
+							if u.Active {
+								Activo
+							} else {
+								Inactivo
+							}
+						</div>
+						<form method="post" action={ templ.SafeURL("/admin/users/" + strconv.FormatInt(u.ID, 10)) }>
+							<label>Nombre <input type="text" name="name" value={ u.Name } required/></label>
+							<label>Email <input type="email" name="email" value={ u.Email } required/></label>
+							<label>
+								Módulo
+								<select name="module_id">
+									for _, m := range props.Modules {
+										<option value={ strconv.FormatInt(m.ID, 10) } selected?={ m.ID == u.ModuleID }>{ m.Name }</option>
+									}
+								</select>
+							</label>
+							<label>Habitación <input type="text" name="room" value={ u.Room } required/></label>
+							<label>Teléfono <input type="text" name="phone" value={ u.Phone }/></label>
+							<label>
+								Rol
+								<select name="role">
+									<option value="resident" selected?={ u.Role == domain.RoleResident }>resident</option>
+									<option value="admin" selected?={ u.Role == domain.RoleAdmin }>admin</option>
+								</select>
+							</label>
+							<button type="submit">Guardar cambios</button>
+						</form>
+						<form method="post" action={ templ.SafeURL("/admin/users/" + strconv.FormatInt(u.ID, 10) + "/reset-password") }>
+							<button type="submit">Resetear contraseña</button>
+						</form>
+						<form method="post" action={ templ.SafeURL("/admin/users/" + strconv.FormatInt(u.ID, 10) + "/toggle-active") }>
+							if u.Active {
+								<input type="hidden" name="active" value="false"/>
+								<button type="submit">Desactivar</button>
+							} else {
+								<input type="hidden" name="active" value="true"/>
+								<button type="submit">Reactivar</button>
+							}
+						</form>
+					</li>
+				}
+			</ul>
+		</section>
+		<section data-admin-queues="true">
+			<h2>Máquinas y colas</h2>
+			<section>
+				<h3>Agregar turno manual</h3>
+				<form method="post" action="/admin/turns">
+					<label>
+						Usuario
+						<select name="user_id">
+							for _, u := range props.Users {
+								if u.Active {
+									<option value={ strconv.FormatInt(u.ID, 10) }>{ u.Name } ({ u.Room }) — { u.Email }</option>
+								}
+							}
+						</select>
+					</label>
+					<label>
+						Módulo
+						<select name="module_id">
+							for _, m := range props.Modules {
+								<option value={ strconv.FormatInt(m.ID, 10) }>{ m.Name }</option>
+							}
+						</select>
+					</label>
+					<label>
+						Máquina
+						<select name="kind">
+							<option value="washer">Lavarropas</option>
+							<option value="dryer">Secarropas</option>
+						</select>
+					</label>
+					<label>
+						<input type="checkbox" name="include_dryer" value="true" checked/>
+						Incluir Secarropas (solo si es Lavarropas)
+					</label>
+					<button type="submit">Agregar turno manual</button>
+				</form>
+			</section>
+			for _, mq := range props.ModuleQueues {
+				<section data-admin-module={ mq.Module.Slug }>
+					<h3>{ mq.Module.Name }</h3>
+					@adminMachineControl(mq.Washer)
+					@adminMachineControl(mq.Dryer)
 				</section>
-			</main>
-		</body>
-	</html>
+			}
+		</section>
+	}
+}
+
+templ adminMachineControl(m AdminMachineView) {
+	<div data-admin-machine-id={ strconv.FormatInt(m.Machine.ID, 10) }>
+		<h4>
+			{ m.Machine.Name } —
+			if m.Machine.Enabled {
+				Habilitado
+			} else {
+				Deshabilitado
+			}
+		</h4>
+		<form method="post" action={ templ.SafeURL("/admin/machines/" + strconv.FormatInt(m.Machine.ID, 10) + "/toggle") }>
+			if m.Machine.Enabled {
+				<input type="hidden" name="enabled" value="false"/>
+				<button type="submit">Deshabilitar</button>
+			} else {
+				<input type="hidden" name="enabled" value="true"/>
+				<button type="submit">Habilitar</button>
+			}
+		</form>
+		if len(m.Turns) == 0 {
+			<p>Sin turnos activos.</p>
+		} else {
+			<ol>
+				for _, t := range m.Turns {
+					<li>
+						#{ strconv.Itoa(t.QueuePosition) } [ID { strconv.FormatInt(t.TurnID, 10) }] { t.PublicLabel } ({ t.Status })
+						if t.EstimatedWindow != "" {
+							— { t.EstimatedWindow }
+						}
+						— <a href={ templ.SafeURL("/turns/" + strconv.FormatInt(t.TurnID, 10)) }>Ver turno</a>
+					</li>
+				}
+			</ol>
+		}
+		if m.HasReorderable {
+			<form method="post" action={ templ.SafeURL("/admin/machines/" + strconv.FormatInt(m.Machine.ID, 10) + "/reorder") }>
+				<label>
+					Reordenar IDs (waiting/ready, separados por coma)
+					<input type="text" name="turn_ids" value={ m.ReorderDefaultIDs }/>
+				</label>
+				<button type="submit">Reordenar cola</button>
+			</form>
+		}
+	</div>
 }

@@ -25,7 +25,7 @@ func (h *notificationsHandler) getNotifications(w http.ResponseWriter, r *http.R
 	}
 	user, _ := UserFromContext(r.Context())
 
-	props, err := h.buildInboxProps(r, user.ID)
+	props, err := h.buildInboxProps(r, &user)
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "list notifications failed",
 			slog.String("request_id", RequestIDFromContext(r.Context())),
@@ -68,7 +68,7 @@ func (h *notificationsHandler) postMarkRead(w http.ResponseWriter, r *http.Reque
 	}
 
 	if isHTMX(r) {
-		props, err := h.buildInboxProps(r, user.ID)
+		props, err := h.buildInboxProps(r, &user)
 		if err != nil {
 			h.logger.ErrorContext(r.Context(), "reload notifications failed",
 				slog.String("request_id", RequestIDFromContext(r.Context())),
@@ -77,15 +77,15 @@ func (h *notificationsHandler) postMarkRead(w http.ResponseWriter, r *http.Reque
 			http.Error(w, "error interno del servidor", http.StatusInternalServerError)
 			return
 		}
-		renderComponent(w, h.logger, r, http.StatusOK, views.NotificationsFragment(props))
+		renderComponent(w, h.logger, r, http.StatusOK, views.NotificationsWithBadgeOOB(props))
 		return
 	}
 
 	http.Redirect(w, r, "/notifications", http.StatusSeeOther)
 }
 
-func (h *notificationsHandler) buildInboxProps(r *http.Request, userID int64) (views.NotificationsPageProps, error) {
-	inbox, err := h.notifications.ListForUser(r.Context(), userID, 50)
+func (h *notificationsHandler) buildInboxProps(r *http.Request, user *domain.User) (views.NotificationsPageProps, error) {
+	inbox, err := h.notifications.ListForUser(r.Context(), user.ID, 50)
 	if err != nil {
 		return views.NotificationsPageProps{}, err
 	}
@@ -109,7 +109,7 @@ func (h *notificationsHandler) buildInboxProps(r *http.Request, userID int64) (v
 
 	var swapItems []views.PendingSwapViewItem
 	if h.swaps != nil {
-		swaps, err := h.swaps.ListPendingSwapsForUser(r.Context(), userID)
+		swaps, err := h.swaps.ListPendingSwapsForUser(r.Context(), user.ID)
 		if err != nil {
 			return views.NotificationsPageProps{}, err
 		}
@@ -131,5 +131,6 @@ func (h *notificationsHandler) buildInboxProps(r *http.Request, userID int64) (v
 		UnreadCount: inbox.UnreadCount,
 		Items:       items,
 		Swaps:       swapItems,
+		Viewer:      user,
 	}, nil
 }

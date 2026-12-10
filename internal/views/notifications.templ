@@ -3,14 +3,17 @@ package views
 import (
 	"strconv"
 
+	"github.com/aitorHolzmann/listoElLava/internal/domain"
 	"github.com/aitorHolzmann/listoElLava/internal/notify"
 )
 
 type ActionFeedbackProps struct {
-	Title    string
-	Notice   string
-	BackURL  string
-	WhatsApp *notify.WhatsAppPrompt
+	Title       string
+	Notice      string
+	BackURL     string
+	WhatsApp    *notify.WhatsAppPrompt
+	Viewer      *domain.User
+	UnreadCount int64
 }
 
 type NotificationViewItem struct {
@@ -36,28 +39,20 @@ type NotificationsPageProps struct {
 	UnreadCount int64
 	Items       []NotificationViewItem
 	Swaps       []PendingSwapViewItem
+	Viewer      *domain.User
+}
+
+func actionFeedbackTitle(title string) string {
+	if title != "" {
+		return title + " — listoElLava"
+	}
+	return "Acción — listoElLava"
 }
 
 templ ActionFeedbackPage(props ActionFeedbackProps) {
-	<!DOCTYPE html>
-	<html lang="es">
-		<head>
-			<meta charset="utf-8"/>
-			<meta name="viewport" content="width=device-width, initial-scale=1"/>
-			<title>
-				if props.Title != "" {
-					{ props.Title } — listoElLava
-				} else {
-					Acción — listoElLava
-				}
-			</title>
-		</head>
-		<body>
-			<main>
-				@ActionFeedbackFragment(props)
-			</main>
-		</body>
-	</html>
+	@Layout(actionFeedbackTitle(props.Title), props.Viewer, props.UnreadCount) {
+		@ActionFeedbackFragment(props)
+	}
 }
 
 templ ActionFeedbackFragment(props ActionFeedbackProps) {
@@ -80,24 +75,26 @@ templ ActionFeedbackFragment(props ActionFeedbackProps) {
 }
 
 templ NotificationsPage(props NotificationsPageProps) {
-	<!DOCTYPE html>
-	<html lang="es">
-		<head>
-			<meta charset="utf-8"/>
-			<meta name="viewport" content="width=device-width, initial-scale=1"/>
-			<title>Notificaciones — listoElLava</title>
-		</head>
-		<body>
-			<main>
-				<p><a href="/">Volver al inicio</a></p>
-				@NotificationsFragment(props)
-			</main>
-		</body>
-	</html>
+	@Layout("Notificaciones — listoElLava", props.Viewer, props.UnreadCount) {
+		<p><a href="/">Volver al inicio</a></p>
+		@NotificationsFragment(props)
+	}
+}
+
+templ NotificationsWithBadgeOOB(props NotificationsPageProps) {
+	@NotificationsFragment(props)
+	@NavUnreadBadge(props.UnreadCount, true)
 }
 
 templ NotificationsFragment(props NotificationsPageProps) {
-	<section data-notifications-inbox="true" data-unread-count={ strconv.FormatInt(props.UnreadCount, 10) }>
+	<section
+		id="notifications-inbox"
+		hx-get="/notifications"
+		hx-trigger="every 15s"
+		hx-swap="outerHTML"
+		data-notifications-inbox="true"
+		data-unread-count={ strconv.FormatInt(props.UnreadCount, 10) }
+	>
 		<h1>Notificaciones</h1>
 		<p>Sin leer: <strong>{ strconv.FormatInt(props.UnreadCount, 10) }</strong></p>
 		if len(props.Swaps) > 0 {
@@ -137,7 +134,13 @@ templ NotificationsFragment(props NotificationsPageProps) {
 							<a href={ templ.SafeURL("/turns/" + strconv.FormatInt(*item.TurnID, 10)) }>Ver turno</a>
 						}
 						if !item.IsRead {
-							<form method="post" action={ templ.SafeURL("/notifications/" + strconv.FormatInt(item.ID, 10) + "/read") }>
+							<form
+								method="post"
+								action={ templ.SafeURL("/notifications/" + strconv.FormatInt(item.ID, 10) + "/read") }
+								hx-post={ "/notifications/" + strconv.FormatInt(item.ID, 10) + "/read" }
+								hx-target="#notifications-inbox"
+								hx-swap="outerHTML"
+							>
 								<button type="submit">Marcar leída</button>
 							</form>
 						}

@@ -1,5 +1,52 @@
 package views
 
+import (
+	"strconv"
+
+	"github.com/aitorHolzmann/listoElLava/internal/domain"
+)
+
+type QueueTurnItem struct {
+	TurnID               int64
+	QueuePosition        int
+	PublicLabel          string
+	Status               string
+	EstimatedWindow      string
+	TimerLabel           string
+	TimerKind            string
+	TimerSinceISO        string
+	TimerElapsedText     string
+	CycleDurationMinutes int
+	CanStart             bool
+	CanTakeOver          bool
+	CanRelease           bool
+	CanCancel            bool
+	CanNudge             bool
+	CanRequestSwap       bool
+	AdminWhatsAppURL     string
+}
+
+type QueuePanelProps struct {
+	ModuleSlug              string
+	ModuleName              string
+	ActiveMachine           string
+	MachineName             string
+	MachineEnabled          bool
+	NextWasherWindow        string
+	CanJoinModule           bool
+	MyUnstartedWasherTurnID int64
+	Viewer                  *domain.User
+	CurrentTurn             *QueueTurnItem
+	WaitingTurns            []QueueTurnItem
+	PendingSwaps            []PendingSwapViewItem
+}
+
+type HomeQueuePageProps struct {
+	Panel       QueuePanelProps
+	Viewer      *domain.User
+	UnreadCount int64
+}
+
 templ Home() {
 	<!DOCTYPE html>
 	<html lang="es">
@@ -15,4 +62,188 @@ templ Home() {
 			</main>
 		</body>
 	</html>
+}
+
+templ HomeQueuePage(props HomeQueuePageProps) {
+	@Layout("listoElLava — "+props.Panel.ModuleName, props.Viewer, props.UnreadCount) {
+		@QueuePanelFragment(props.Panel)
+	}
+}
+
+templ QueuePanelFragment(props QueuePanelProps) {
+	<section
+		id="queue-panel"
+		hx-get={ "/?module=" + props.ModuleSlug + "&machine=" + props.ActiveMachine }
+		hx-trigger="every 12s"
+		hx-swap="outerHTML"
+	>
+		<h1>{ props.ModuleName } — { props.MachineName }</h1>
+		<nav aria-label="Módulos">
+			<a
+				href={ templ.SafeURL("/?module=modulo-1&machine=" + props.ActiveMachine) }
+				aria-current={ boolStr(props.ModuleSlug == "modulo-1", "page", "") }
+			>Módulo 1</a>
+			<span> | </span>
+			<a
+				href={ templ.SafeURL("/?module=modulo-2&machine=" + props.ActiveMachine) }
+				aria-current={ boolStr(props.ModuleSlug == "modulo-2", "page", "") }
+			>Módulo 2</a>
+		</nav>
+		<nav aria-label="Máquinas">
+			<a
+				href={ templ.SafeURL("/?module=" + props.ModuleSlug + "&machine=washer") }
+				aria-current={ boolStr(props.ActiveMachine == "washer", "page", "") }
+			>Lavarropas</a>
+			<span> | </span>
+			<a
+				href={ templ.SafeURL("/?module=" + props.ModuleSlug + "&machine=dryer") }
+				aria-current={ boolStr(props.ActiveMachine == "dryer", "page", "") }
+			>Secarropas</a>
+		</nav>
+		<div id="action-feedback"></div>
+		if props.ActiveMachine == "washer" && !props.MachineEnabled {
+			<p role="status" class="banner-disabled">Lavarropas fuera de servicio</p>
+		}
+		if props.ActiveMachine == "dryer" && !props.MachineEnabled {
+			<div data-disabled="true" class="machine-disabled">
+				<p role="status" class="banner-disabled">Secarropas deshabilitado — la fila se mantiene ordenada</p>
+				@queueSections(props)
+			</div>
+		} else {
+			if props.ActiveMachine == "washer" && props.MachineEnabled {
+				if props.Viewer == nil {
+					<p><a href="/login">Iniciá sesión para anotarte</a></p>
+				} else if props.CanJoinModule {
+					<form method="post" action={ templ.SafeURL("/modules/" + props.ModuleSlug + "/join") }>
+						<button type="submit">+ Anotame ({ props.NextWasherWindow })</button>
+					</form>
+				} else if !props.Viewer.Active {
+					<p>Tu cuenta está inactiva.</p>
+				} else {
+					<p>Pertenecés a otro módulo (vista de solo lectura).</p>
+				}
+			}
+			@queueSections(props)
+		}
+		if props.Viewer != nil && len(props.PendingSwaps) > 0 {
+			<section data-pending-swaps="true">
+				<h2>Intercambios pendientes</h2>
+				<ul>
+					for _, sw := range props.PendingSwaps {
+						<li>
+							<span>{ sw.MachineName } ({ sw.ModuleName }): { sw.RequesterPublicLabel } ↔ { sw.TargetPublicLabel }</span>
+							if sw.IsIncoming {
+								<form method="post" action={ templ.SafeURL("/swaps/" + strconv.FormatInt(sw.ID, 10) + "/accept") } hx-post={ "/swaps/" + strconv.FormatInt(sw.ID, 10) + "/accept" } hx-target="#action-feedback" hx-swap="innerHTML">
+									<button type="submit">Aceptar</button>
+								</form>
+								<form method="post" action={ templ.SafeURL("/swaps/" + strconv.FormatInt(sw.ID, 10) + "/reject") } hx-post={ "/swaps/" + strconv.FormatInt(sw.ID, 10) + "/reject" } hx-target="#action-feedback" hx-swap="innerHTML">
+									<button type="submit">Rechazar</button>
+								</form>
+							}
+							if sw.IsOutgoing {
+								<form method="post" action={ templ.SafeURL("/swaps/" + strconv.FormatInt(sw.ID, 10) + "/cancel") } hx-post={ "/swaps/" + strconv.FormatInt(sw.ID, 10) + "/cancel" } hx-target="#action-feedback" hx-swap="innerHTML">
+									<button type="submit">Cancelar pedido</button>
+								</form>
+							}
+						</li>
+					}
+				</ul>
+			</section>
+		}
+	</section>
+}
+
+templ queueSections(props QueuePanelProps) {
+	<section data-current-turn="true">
+		<h2>Turno actual</h2>
+		if props.CurrentTurn != nil {
+			<article data-turn-id={ strconv.FormatInt(props.CurrentTurn.TurnID, 10) } data-turn-status={ props.CurrentTurn.Status }>
+				<p>
+					<strong>#{ strconv.Itoa(props.CurrentTurn.QueuePosition) } { props.CurrentTurn.PublicLabel }</strong>
+					— Estado: { props.CurrentTurn.Status }
+					if props.CurrentTurn.EstimatedWindow != "" {
+						— Inicio y fin: { props.CurrentTurn.EstimatedWindow }
+					}
+					— <a href={ templ.SafeURL("/turns/" + strconv.FormatInt(props.CurrentTurn.TurnID, 10)) }>Ver turno</a>
+				</p>
+				if props.CurrentTurn.TimerLabel != "" {
+					<p>
+						<span data-timer-label>{ props.CurrentTurn.TimerLabel }</span>:
+						<span
+							data-timer-kind={ props.CurrentTurn.TimerKind }
+							data-timer-since={ props.CurrentTurn.TimerSinceISO }
+							data-cycle-minutes={ strconv.Itoa(props.CurrentTurn.CycleDurationMinutes) }
+						>{ props.CurrentTurn.TimerElapsedText }</span>
+					</p>
+				}
+				@queueTurnActions(*props.CurrentTurn, props.MyUnstartedWasherTurnID)
+			</article>
+		} else {
+			<p>Sin turno en curso.</p>
+		}
+	</section>
+	<section data-waiting-queue="true">
+		<h2>Fila de espera</h2>
+		if len(props.WaitingTurns) == 0 {
+			<p>No hay turnos en espera.</p>
+		} else {
+			<ol>
+				for _, item := range props.WaitingTurns {
+					<li data-turn-id={ strconv.FormatInt(item.TurnID, 10) } data-turn-status={ item.Status }>
+						<span>#{ strconv.Itoa(item.QueuePosition) } { item.PublicLabel }</span>
+						if item.EstimatedWindow != "" {
+							<span> — Inicio y fin: { item.EstimatedWindow }</span>
+						}
+						<span> — <a href={ templ.SafeURL("/turns/" + strconv.FormatInt(item.TurnID, 10)) }>Ver turno</a></span>
+						@queueTurnActions(item, props.MyUnstartedWasherTurnID)
+					</li>
+				}
+			</ol>
+		}
+	</section>
+}
+
+templ queueTurnActions(item QueueTurnItem, myWasherTurnID int64) {
+	if item.CanStart {
+		<form method="post" action={ templ.SafeURL("/turns/" + strconv.FormatInt(item.TurnID, 10) + "/start") }>
+			<button type="submit">Start</button>
+		</form>
+	}
+	if item.CanTakeOver {
+		<form method="post" action={ templ.SafeURL("/turns/" + strconv.FormatInt(item.TurnID, 10) + "/start") }>
+			<button type="submit">Tomar turno (Start)</button>
+		</form>
+	}
+	if item.CanRelease {
+		<form method="post" action={ templ.SafeURL("/turns/" + strconv.FormatInt(item.TurnID, 10) + "/release") } hx-post={ "/turns/" + strconv.FormatInt(item.TurnID, 10) + "/release" } hx-target="#action-feedback" hx-swap="innerHTML">
+			<button type="submit">Marcar libre</button>
+		</form>
+	}
+	if item.CanNudge {
+		<form method="post" action={ templ.SafeURL("/turns/" + strconv.FormatInt(item.TurnID, 10) + "/nudge") } hx-post={ "/turns/" + strconv.FormatInt(item.TurnID, 10) + "/nudge" } hx-target="#action-feedback" hx-swap="innerHTML">
+			<button type="submit">Avisar atraso</button>
+		</form>
+	}
+	if item.CanCancel {
+		<form method="post" action={ templ.SafeURL("/turns/" + strconv.FormatInt(item.TurnID, 10) + "/cancel") } hx-post={ "/turns/" + strconv.FormatInt(item.TurnID, 10) + "/cancel" } hx-target="#action-feedback" hx-swap="innerHTML">
+			<button type="submit">Cancelar</button>
+		</form>
+	}
+	if item.CanRequestSwap && myWasherTurnID > 0 {
+		<form method="post" action="/swaps" hx-post="/swaps" hx-target="#action-feedback" hx-swap="innerHTML">
+			<input type="hidden" name="requester_turn_id" value={ strconv.FormatInt(myWasherTurnID, 10) }/>
+			<input type="hidden" name="target_turn_id" value={ strconv.FormatInt(item.TurnID, 10) }/>
+			<button type="submit">Pedir intercambio</button>
+		</form>
+	}
+	if item.AdminWhatsAppURL != "" {
+		<a href={ templ.SafeURL(item.AdminWhatsAppURL) } target="_blank" rel="noopener noreferrer">Abrir WhatsApp</a>
+	}
+}
+
+func boolStr(cond bool, tVal, fVal string) string {
+	if cond {
+		return tVal
+	}
+	return fVal
 }
