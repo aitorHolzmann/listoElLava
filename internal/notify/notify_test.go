@@ -27,6 +27,9 @@ func TestBuildWhatsAppURLAndPrompts(t *testing.T) {
 	if got := notify.BuildWhatsAppURL("   ", "hola"); got != "" {
 		t.Fatalf("BuildWhatsAppURL whitespace phone = %q, want empty", got)
 	}
+	if got := notify.BuildWhatsAppURL("5491112345678", ""); got != "https://wa.me/5491112345678" {
+		t.Fatalf("BuildWhatsAppURL empty message = %q, want %q", got, "https://wa.me/5491112345678")
+	}
 
 	msg := notify.OvertimeNudgeMessage("Lavarropas", "Módulo 1", 7)
 	wantMsg := "Terminó tu ciclo en Lavarropas (Módulo 1) hace 7 min, ¿podés retirar la ropa?"

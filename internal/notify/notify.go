@@ -89,6 +89,9 @@ func BuildWhatsAppURL(normalizedPhone, message string) string {
 	if phone == "" {
 		return ""
 	}
+	if message == "" {
+		return "https://wa.me/" + phone
+	}
 	return "https://wa.me/" + phone + "?text=" + url.QueryEscape(message)
 }
 

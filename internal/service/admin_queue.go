@@ -272,15 +272,26 @@ func (s *AdminQueueService) ReorderQueue(ctx context.Context, actor domain.User,
 			return fmt.Errorf("list active turns for reorder: %w", err)
 		}
 
-		hasRunning := false
-		unstarted := make(map[int64]int32, len(activeRows))
-		for _, r := range activeRows {
+		type unstartedTurnInfo struct {
+			oldIdx    int
+			oldStatus string
+		}
+
+		var runningRow *db.Turn
+		unstarted := make(map[int64]unstartedTurnInfo, len(activeRows))
+		unstartedIdx := 0
+		for i := range activeRows {
+			r := activeRows[i]
 			if r.Status == string(domain.StatusRunning) {
-				hasRunning = true
+				runningRow = &r
 				continue
 			}
 			if r.Status == string(domain.StatusWaiting) || r.Status == string(domain.StatusReady) {
-				unstarted[r.ID] = r.QueuePosition
+				unstarted[r.ID] = unstartedTurnInfo{
+					oldIdx:    unstartedIdx,
+					oldStatus: r.Status,
+				}
+				unstartedIdx++
 			}
 		}
 
@@ -307,8 +318,8 @@ func (s *AdminQueueService) ReorderQueue(ctx context.Context, actor domain.User,
 		}
 
 		startPos := int32(1)
-		if hasRunning {
-			startPos = 2
+		if runningRow != nil {
+			startPos = runningRow.QueuePosition + 1
 		}
 
 		nowUTC := now.UTC()
@@ -324,8 +335,25 @@ func (s *AdminQueueService) ReorderQueue(ctx context.Context, actor domain.User,
 			if rows == 0 {
 				return domain.ErrConflict
 			}
+		}
 
-			if oldPos := unstarted[turnID]; oldPos != newPos {
+		if err := qHelper.promoteModuleInTx(ctx, q, now, machineRow.ModuleID); err != nil {
+			return err
+		}
+
+		postRows, err := q.ListActiveTurnsByMachine(ctx, machineID)
+		if err != nil {
+			return fmt.Errorf("list active turns after reorder: %w", err)
+		}
+		postStatusByID := make(map[int64]string, len(postRows))
+		for _, r := range postRows {
+			postStatusByID[r.ID] = r.Status
+		}
+
+		for idx, turnID := range orderedTurnIDs {
+			info := unstarted[turnID]
+			postStatus := postStatusByID[turnID]
+			if info.oldIdx != idx || info.oldStatus != postStatus {
 				if _, err := q.CancelPendingSwapsForTurn(ctx, db.CancelPendingSwapsForTurnParams{
 					TurnID:     turnID,
 					ResolvedAt: &nowUTC,
@@ -333,10 +361,6 @@ func (s *AdminQueueService) ReorderQueue(ctx context.Context, actor domain.User,
 					return fmt.Errorf("cancel swaps for reordered turn %d: %w", turnID, err)
 				}
 			}
-		}
-
-		if err := qHelper.promoteModuleInTx(ctx, q, now, machineRow.ModuleID); err != nil {
-			return err
 		}
 
 		if err := insertTurnEvent(ctx, q, nil, machineID, &dbActor.ID, domain.EventQueueReordered, map[string]any{
