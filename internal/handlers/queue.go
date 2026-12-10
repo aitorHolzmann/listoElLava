@@ -59,6 +59,10 @@ func (h *queueHandler) getTurn(w http.ResponseWriter, r *http.Request) {
 	if viewer, ok := UserFromContext(r.Context()); ok {
 		viewerPtr = &viewer
 	}
+	if detail.Turn.IsTerminal() && viewerPtr == nil {
+		redirectToLogin(w, r)
+		return
+	}
 	props := h.buildTurnDetailProps(r, detail, viewerPtr)
 
 	if isHTMX(r) {
