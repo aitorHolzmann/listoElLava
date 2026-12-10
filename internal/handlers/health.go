@@ -22,6 +22,9 @@ type RouterDeps struct {
 	Auth          *service.AuthService
 	AdminUsers    *service.AdminUserService
 	Queue         *service.QueueService
+	Swaps         *service.SwapService
+	Notifications *service.NotificationService
+	AdminQueue    *service.AdminQueueService
 	Schedule      domain.Schedule
 	SecureCookies bool
 }
@@ -114,6 +117,33 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.HandleFunc("POST /turns/{id}/start", requireAuth(withMaxBodyBytes(queueH.postStart)))
 	mux.HandleFunc("POST /turns/{id}/release", requireAuth(withMaxBodyBytes(queueH.postRelease)))
 	mux.HandleFunc("POST /turns/{id}/cancel", requireAuth(withMaxBodyBytes(queueH.postCancel)))
+	mux.HandleFunc("POST /turns/{id}/nudge", requireAuth(withMaxBodyBytes(queueH.postNudge)))
+
+	swapH := &swapsHandler{
+		logger: logger,
+		swaps:  deps.Swaps,
+	}
+	mux.HandleFunc("POST /swaps", requireAuth(withMaxBodyBytes(swapH.postRequestSwap)))
+	mux.HandleFunc("POST /swaps/{id}/accept", requireAuth(withMaxBodyBytes(swapH.postAcceptSwap)))
+	mux.HandleFunc("POST /swaps/{id}/reject", requireAuth(withMaxBodyBytes(swapH.postRejectSwap)))
+	mux.HandleFunc("POST /swaps/{id}/cancel", requireAuth(withMaxBodyBytes(swapH.postCancelSwap)))
+
+	notifH := &notificationsHandler{
+		logger:        logger,
+		notifications: deps.Notifications,
+		swaps:         deps.Swaps,
+		loc:           sched.Loc,
+	}
+	mux.HandleFunc("GET /notifications", requireAuth(notifH.getNotifications))
+	mux.HandleFunc("POST /notifications/{id}/read", requireAuth(withMaxBodyBytes(notifH.postMarkRead)))
+
+	adminQueueH := &adminQueueHandler{
+		logger:     logger,
+		adminQueue: deps.AdminQueue,
+	}
+	mux.HandleFunc("POST /admin/turns", requireAdmin(withMaxBodyBytes(adminQueueH.postAddTurn)))
+	mux.HandleFunc("POST /admin/machines/{id}/reorder", requireAdmin(withMaxBodyBytes(adminQueueH.postReorderMachine)))
+	mux.HandleFunc("POST /admin/machines/{id}/toggle", requireAdmin(withMaxBodyBytes(adminQueueH.postToggleMachine)))
 
 	csrf := http.NewCrossOriginProtection()
 	return withRequestID(logger, withSession(logger, deps.Auth, csrf.Handler(mux)))

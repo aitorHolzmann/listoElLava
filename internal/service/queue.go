@@ -9,12 +9,14 @@ import (
 
 	"github.com/aitorHolzmann/listoElLava/internal/db"
 	"github.com/aitorHolzmann/listoElLava/internal/domain"
+	"github.com/aitorHolzmann/listoElLava/internal/notify"
 )
 
 type QueueService struct {
-	store *db.Store
-	sched domain.Schedule
-	clock func() time.Time
+	store    *db.Store
+	sched    domain.Schedule
+	clock    func() time.Time
+	notifier notify.Notifier
 }
 
 func NewQueueService(store *db.Store, sched domain.Schedule, clock func() time.Time) *QueueService {
@@ -25,10 +27,19 @@ func NewQueueService(store *db.Store, sched domain.Schedule, clock func() time.T
 		sched = domain.NewSchedule(time.UTC)
 	}
 	return &QueueService{
-		store: store,
-		sched: sched,
-		clock: clock,
+		store:    store,
+		sched:    sched,
+		clock:    clock,
+		notifier: notify.NewInAppNotifier(store, clock),
 	}
+}
+
+func (s *QueueService) SetNotifier(n notify.Notifier) {
+	if n == nil {
+		s.notifier = notify.NewInAppNotifier(s.store, s.clock)
+		return
+	}
+	s.notifier = n
 }
 
 type TurnWithUser struct {
@@ -57,6 +68,7 @@ type ReleaseResult struct {
 	NextTurn     *TurnWithUser
 	Machine      domain.Machine
 	Module       domain.Module
+	WhatsApp     *notify.WhatsAppPrompt
 }
 
 type CancelResult struct {
@@ -65,6 +77,16 @@ type CancelResult struct {
 	ShiftedTurns      []TurnWithUser
 	Machine           domain.Machine
 	Module            domain.Module
+	WhatsApp          *notify.WhatsAppPrompt
+}
+
+type NudgeResult struct {
+	Turn         domain.Turn
+	NextTurn     domain.Turn
+	Machine      domain.Machine
+	Module       domain.Module
+	OvertimeMins int
+	WhatsApp     notify.WhatsAppPrompt
 }
 
 type QueueTurnView struct {
@@ -96,6 +118,7 @@ type TurnActions struct {
 	CanTakeOver bool
 	CanRelease  bool
 	CanCancel   bool
+	CanNudge    bool
 }
 
 type TurnDetailView struct {
@@ -136,11 +159,17 @@ func (v TurnDetailView) ActionsFor(viewer *domain.User, sched domain.Schedule) T
 	canCancel := v.Turn.IsActive() &&
 		(viewer.IsAdmin() || (viewer.ID == v.Turn.UserID && v.Turn.CanResidentCancel(v.Machine) == nil))
 
+	canNudge := v.Turn.Status == domain.StatusRunning &&
+		v.Turn.IsOvertime(v.Now) &&
+		v.NextActiveTurn != nil &&
+		viewer.ID == v.NextActiveTurn.UserID
+
 	return TurnActions{
 		CanStart:    canStart,
 		CanTakeOver: canTakeOver,
 		CanRelease:  canRelease,
 		CanCancel:   canCancel,
+		CanNudge:    canNudge,
 	}
 }
 
@@ -614,6 +643,7 @@ func (s *QueueService) ReleaseTurn(ctx context.Context, actor domain.User, turnI
 		}
 
 		var nextTurn *TurnWithUser
+		var waPrompt *notify.WhatsAppPrompt
 		activeAfter, err := q.ListActiveTurnsByMachine(ctx, machineRow.ID)
 		if err != nil {
 			return fmt.Errorf("list active after release: %w", err)
@@ -624,11 +654,26 @@ func (s *QueueService) ReleaseTurn(ctx context.Context, actor domain.User, turnI
 				return fmt.Errorf("get next owner: %w", err)
 			}
 			domNextOwner := dbUserToDomain(nextOwner)
+			nextTurnDomain := s.dbTurnToDomain(activeAfter[0])
+			label := domain.FormatPublicLabel(domNextOwner.Name, domNextOwner.Room)
 			nextTurn = &TurnWithUser{
-				Turn:        s.dbTurnToDomain(activeAfter[0]),
+				Turn:        nextTurnDomain,
 				User:        domNextOwner,
-				PublicLabel: domain.FormatPublicLabel(domNextOwner.Name, domNextOwner.Room),
+				PublicLabel: label,
 			}
+
+			msg := notify.ReleaseMessage(machineRow.Name, modRow.Name)
+			if err := sendNotificationInTx(ctx, s.notifier, q, notify.EventNotification{
+				UserID:     domNextOwner.ID,
+				TurnID:     &nextTurnDomain.ID,
+				Kind:       "turn_released",
+				Message:    msg,
+				OccurredAt: nowUTC,
+			}); err != nil {
+				return err
+			}
+			wp := notify.BuildWhatsAppPrompt(label, domNextOwner.Phone, msg)
+			waPrompt = &wp
 		}
 
 		res = ReleaseResult{
@@ -636,6 +681,7 @@ func (s *QueueService) ReleaseTurn(ctx context.Context, actor domain.User, turnI
 			NextTurn:     nextTurn,
 			Machine:      dbMachineToDomain(machineRow),
 			Module:       dbModuleToDomain(modRow),
+			WhatsApp:     waPrompt,
 		}
 		return nil
 	})
@@ -796,14 +842,29 @@ func (s *QueueService) CancelTurn(ctx context.Context, actor domain.User, turnID
 		}
 
 		// Refresh shifted turn statuses after promotion so callers see updated ready status.
+		var waPrompt *notify.WhatsAppPrompt
 		if len(shifted) > 0 {
+			msg := notify.CancelMessage(domMachine.Name, modRow.Name)
 			for i := range shifted {
 				refreshed, err := q.GetTurnByID(ctx, shifted[i].Turn.ID)
 				if err != nil {
 					return fmt.Errorf("reload shifted turn: %w", err)
 				}
 				shifted[i].Turn = s.dbTurnToDomain(refreshed)
+
+				turnIDCopy := shifted[i].Turn.ID
+				if err := sendNotificationInTx(ctx, s.notifier, q, notify.EventNotification{
+					UserID:     shifted[i].User.ID,
+					TurnID:     &turnIDCopy,
+					Kind:       "turn_cancelled",
+					Message:    msg,
+					OccurredAt: nowUTC,
+				}); err != nil {
+					return err
+				}
 			}
+			wp := notify.BuildWhatsAppPrompt(shifted[0].PublicLabel, shifted[0].User.Phone, msg)
+			waPrompt = &wp
 		}
 
 		res = CancelResult{
@@ -812,11 +873,96 @@ func (s *QueueService) CancelTurn(ctx context.Context, actor domain.User, turnID
 			ShiftedTurns:      shifted,
 			Machine:           domMachine,
 			Module:            dbModuleToDomain(modRow),
+			WhatsApp:          waPrompt,
 		}
 		return nil
 	})
 	if err != nil {
 		return CancelResult{}, err
+	}
+	return res, nil
+}
+
+func (s *QueueService) NudgeOvertime(ctx context.Context, actor domain.User, turnID int64) (NudgeResult, error) {
+	if actor.ID <= 0 {
+		return NudgeResult{}, domain.ErrForbidden
+	}
+	if !actor.Active {
+		return NudgeResult{}, domain.ErrUserInactive
+	}
+
+	now := s.clock()
+	var res NudgeResult
+
+	err := s.store.InTx(ctx, func(q *db.Queries) error {
+		tc, err := s.loadLockedTurnContextInTx(ctx, q, now, actor.ID, turnID)
+		if err != nil {
+			return err
+		}
+		dbUser := tc.actor
+		turnRow := tc.turn
+		machineRow := tc.machine
+		modRow := tc.module
+
+		domTurn := s.dbTurnToDomain(turnRow)
+		domMachine := dbMachineToDomain(machineRow)
+		domModule := dbModuleToDomain(modRow)
+
+		if domTurn.Status != domain.StatusRunning || !domTurn.IsOvertime(now) {
+			return domain.ErrNotInOvertime
+		}
+
+		activeRows, err := q.ListActiveTurnsByMachine(ctx, machineRow.ID)
+		if err != nil {
+			return fmt.Errorf("list active turns for nudge: %w", err)
+		}
+		if len(activeRows) < 2 || activeRows[0].ID != domTurn.ID || activeRows[1].UserID != dbUser.ID {
+			return domain.ErrForbidden
+		}
+
+		overtimeMins := int(domTurn.TimerDuration(now) / time.Minute)
+		if overtimeMins < 1 {
+			overtimeMins = 1
+		}
+
+		ownerRow, err := q.GetUserByID(ctx, domTurn.UserID)
+		if err != nil {
+			return fmt.Errorf("get overtime owner: %w", err)
+		}
+		domOwner := dbUserToDomain(ownerRow)
+		ownerLabel := domain.FormatPublicLabel(domOwner.Name, domOwner.Room)
+		msg := notify.OvertimeNudgeMessage(domMachine.Name, domModule.Name, overtimeMins)
+		nowUTC := now.UTC()
+
+		if err := sendNotificationInTx(ctx, s.notifier, q, notify.EventNotification{
+			UserID:     domOwner.ID,
+			TurnID:     &domTurn.ID,
+			Kind:       "overtime_nudge",
+			Message:    msg,
+			OccurredAt: nowUTC,
+		}); err != nil {
+			return err
+		}
+
+		if err := insertTurnEvent(ctx, q, &domTurn.ID, machineRow.ID, &dbUser.ID, domain.EventNudgeSent, map[string]any{
+			"overtime_minutes": overtimeMins,
+			"next_turn_id":     activeRows[1].ID,
+		}, nowUTC); err != nil {
+			return err
+		}
+
+		res = NudgeResult{
+			Turn:         domTurn,
+			NextTurn:     s.dbTurnToDomain(activeRows[1]),
+			Machine:      domMachine,
+			Module:       domModule,
+			OvertimeMins: overtimeMins,
+			WhatsApp:     notify.BuildWhatsAppPrompt(ownerLabel, domOwner.Phone, msg),
+		}
+		return nil
+	})
+	if err != nil {
+		return NudgeResult{}, err
 	}
 	return res, nil
 }

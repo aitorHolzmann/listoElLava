@@ -1,0 +1,149 @@
+package views
+
+import (
+	"strconv"
+
+	"github.com/aitorHolzmann/listoElLava/internal/notify"
+)
+
+type ActionFeedbackProps struct {
+	Title    string
+	Notice   string
+	BackURL  string
+	WhatsApp *notify.WhatsAppPrompt
+}
+
+type NotificationViewItem struct {
+	ID        int64
+	TurnID    *int64
+	Kind      string
+	Message   string
+	IsRead    bool
+	CreatedAt string
+}
+
+type PendingSwapViewItem struct {
+	ID                   int64
+	RequesterPublicLabel string
+	TargetPublicLabel    string
+	ModuleName           string
+	MachineName          string
+	IsIncoming           bool
+	IsOutgoing           bool
+}
+
+type NotificationsPageProps struct {
+	UnreadCount int64
+	Items       []NotificationViewItem
+	Swaps       []PendingSwapViewItem
+}
+
+templ ActionFeedbackPage(props ActionFeedbackProps) {
+	<!DOCTYPE html>
+	<html lang="es">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>
+				if props.Title != "" {
+					{ props.Title } — listoElLava
+				} else {
+					Acción — listoElLava
+				}
+			</title>
+		</head>
+		<body>
+			<main>
+				@ActionFeedbackFragment(props)
+			</main>
+		</body>
+	</html>
+}
+
+templ ActionFeedbackFragment(props ActionFeedbackProps) {
+	<section data-action-feedback="true">
+		<p role="status">{ props.Notice }</p>
+		if props.WhatsApp != nil {
+			if props.WhatsApp.HasPhone {
+				<p>
+					Aviso para { props.WhatsApp.RecipientPublicLabel }:
+					<a href={ templ.SafeURL(props.WhatsApp.URL) } target="_blank" rel="noopener noreferrer">Abrir WhatsApp</a>
+				</p>
+			} else {
+				<p>{ props.WhatsApp.FallbackNotice }</p>
+			}
+		}
+		if props.BackURL != "" {
+			<p><a href={ templ.SafeURL(props.BackURL) }>Volver</a></p>
+		}
+	</section>
+}
+
+templ NotificationsPage(props NotificationsPageProps) {
+	<!DOCTYPE html>
+	<html lang="es">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>Notificaciones — listoElLava</title>
+		</head>
+		<body>
+			<main>
+				<p><a href="/">Volver al inicio</a></p>
+				@NotificationsFragment(props)
+			</main>
+		</body>
+	</html>
+}
+
+templ NotificationsFragment(props NotificationsPageProps) {
+	<section data-notifications-inbox="true" data-unread-count={ strconv.FormatInt(props.UnreadCount, 10) }>
+		<h1>Notificaciones</h1>
+		<p>Sin leer: <strong>{ strconv.FormatInt(props.UnreadCount, 10) }</strong></p>
+		if len(props.Swaps) > 0 {
+			<section>
+				<h2>Intercambios pendientes</h2>
+				<ul>
+					for _, sw := range props.Swaps {
+						<li>
+							<span>{ sw.MachineName } ({ sw.ModuleName }): { sw.RequesterPublicLabel } ↔ { sw.TargetPublicLabel }</span>
+							if sw.IsIncoming {
+								<form method="post" action={ templ.SafeURL("/swaps/" + strconv.FormatInt(sw.ID, 10) + "/accept") }>
+									<button type="submit">Aceptar</button>
+								</form>
+								<form method="post" action={ templ.SafeURL("/swaps/" + strconv.FormatInt(sw.ID, 10) + "/reject") }>
+									<button type="submit">Rechazar</button>
+								</form>
+							}
+							if sw.IsOutgoing {
+								<form method="post" action={ templ.SafeURL("/swaps/" + strconv.FormatInt(sw.ID, 10) + "/cancel") }>
+									<button type="submit">Cancelar solicitud</button>
+								</form>
+							}
+						</li>
+					}
+				</ul>
+			</section>
+		}
+		if len(props.Items) == 0 {
+			<p>No tenés notificaciones.</p>
+		} else {
+			<ul>
+				for _, item := range props.Items {
+					<li data-notification-id={ strconv.FormatInt(item.ID, 10) } data-read={ strconv.FormatBool(item.IsRead) }>
+						<span>{ item.Message }</span>
+						<small> ({ item.CreatedAt })</small>
+						if item.TurnID != nil {
+							<a href={ templ.SafeURL("/turns/" + strconv.FormatInt(*item.TurnID, 10)) }>Ver turno</a>
+						}
+						if !item.IsRead {
+							<form method="post" action={ templ.SafeURL("/notifications/" + strconv.FormatInt(item.ID, 10) + "/read") }>
+								<button type="submit">Marcar leída</button>
+							</form>
+						}
+					</li>
+				}
+			</ul>
+		}
+	</section>
+}
