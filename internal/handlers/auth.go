@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/a-h/templ"
 	"github.com/aitorHolzmann/listoElLava/internal/domain"
@@ -43,8 +42,8 @@ func (h *authHandler) postLogin(w http.ResponseWriter, r *http.Request) {
 
 	if h.loginLimiter != nil {
 		rules := []limitRule{{key: "login:ip:" + clientIP(r), max: loginMaxPerIP}}
-		if normEmail := strings.ToLower(strings.TrimSpace(email)); normEmail != "" {
-			rules = append(rules, limitRule{key: "login:email:" + normEmail, max: loginMaxPerEmail})
+		if emailKey := loginEmailRateKey(email); emailKey != "" {
+			rules = append(rules, limitRule{key: emailKey, max: loginMaxPerEmail})
 		}
 		if allowed, retryAfter := h.loginLimiter.allowAll(rules...); !allowed {
 			writeRateLimitExceeded(w, r, retryAfter, func() {
@@ -178,7 +177,6 @@ func (h *authHandler) postProfilePassword(w http.ResponseWriter, r *http.Request
 		return
 	}
 	user, _ := UserFromContext(r.Context())
-	unread := unreadCountFor(r.Context(), h.logger, r, h.notifications, &user)
 
 	if h.passwordLimiter != nil {
 		rules := []limitRule{
@@ -187,6 +185,7 @@ func (h *authHandler) postProfilePassword(w http.ResponseWriter, r *http.Request
 		}
 		if allowed, retryAfter := h.passwordLimiter.allowAll(rules...); !allowed {
 			writeRateLimitExceeded(w, r, retryAfter, func() {
+				unread := unreadCountFor(r.Context(), h.logger, r, h.notifications, &user)
 				renderComponent(w, h.logger, r, http.StatusTooManyRequests, views.ProfilePage(views.ProfilePageProps{
 					User:        user,
 					UnreadCount: unread,
@@ -204,6 +203,7 @@ func (h *authHandler) postProfilePassword(w http.ResponseWriter, r *http.Request
 		r.FormValue("new_password"),
 	)
 	if err != nil {
+		unread := unreadCountFor(r.Context(), h.logger, r, h.notifications, &user)
 		status := http.StatusInternalServerError
 		msg := "No se pudo cambiar la contraseña."
 		switch {

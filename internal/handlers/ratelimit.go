@@ -1,6 +1,9 @@
 package handlers
 
 import (
+	"container/list"
+	"crypto/sha256"
+	"encoding/hex"
 	"math"
 	"net"
 	"net/http"
@@ -17,6 +20,7 @@ const (
 	passwordMaxPerUser  = 5
 	passwordMaxPerIP    = 15
 	maxRateLimitBuckets = 4096
+	maxRawEmailKeyBytes = 128
 )
 
 type limitRule struct {
@@ -24,11 +28,17 @@ type limitRule struct {
 	max int
 }
 
+type rateBucket struct {
+	key string
+	ts  []time.Time
+}
+
 type rateLimiter struct {
 	mu      sync.Mutex
 	clock   func() time.Time
 	window  time.Duration
-	buckets map[string][]time.Time
+	order   *list.List // front = most recently used, back = least recently used
+	buckets map[string]*list.Element
 }
 
 func newRateLimiter(clock func() time.Time, window time.Duration) *rateLimiter {
@@ -38,13 +48,15 @@ func newRateLimiter(clock func() time.Time, window time.Duration) *rateLimiter {
 	return &rateLimiter{
 		clock:   clock,
 		window:  window,
-		buckets: make(map[string][]time.Time),
+		order:   list.New(),
+		buckets: make(map[string]*list.Element),
 	}
 }
 
 // allowAll atomically checks every non-empty rule in rules. If any bucket is at
 // capacity, none of the buckets are incremented and the longest retry duration
-// is returned.
+// is returned. Bucket count is strictly bounded to maxRateLimitBuckets via O(1)
+// tail expiration and LRU eviction.
 func (rl *rateLimiter) allowAll(rules ...limitRule) (bool, time.Duration) {
 	now := rl.clock()
 	cutoff := now.Add(-rl.window)
@@ -52,21 +64,22 @@ func (rl *rateLimiter) allowAll(rules ...limitRule) (bool, time.Duration) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
-	if len(rl.buckets) >= maxRateLimitBuckets {
-		rl.pruneAllLocked(cutoff)
-	}
-
 	var maxRetry time.Duration
 	for _, rule := range rules {
 		if rule.key == "" || rule.max <= 0 {
 			continue
 		}
-		active := pruneTimestamps(rl.buckets[rule.key], cutoff)
-		if len(active) == 0 {
-			delete(rl.buckets, rule.key)
-		} else {
-			rl.buckets[rule.key] = active
+		elem, exists := rl.buckets[rule.key]
+		if !exists {
+			continue
 		}
+		b := elem.Value.(*rateBucket)
+		active := pruneTimestamps(b.ts, cutoff)
+		if len(active) == 0 {
+			rl.removeLocked(elem)
+			continue
+		}
+		b.ts = active
 		if len(active) >= rule.max {
 			retry := active[0].Add(rl.window).Sub(now)
 			if retry < time.Second {
@@ -85,20 +98,45 @@ func (rl *rateLimiter) allowAll(rules ...limitRule) (bool, time.Duration) {
 		if rule.key == "" || rule.max <= 0 {
 			continue
 		}
-		rl.buckets[rule.key] = append(rl.buckets[rule.key], now)
+		if elem, exists := rl.buckets[rule.key]; exists {
+			b := elem.Value.(*rateBucket)
+			b.ts = append(b.ts, now)
+			rl.order.MoveToFront(elem)
+			continue
+		}
+		rl.evictForInsertLocked(cutoff)
+		b := &rateBucket{key: rule.key, ts: []time.Time{now}}
+		elem := rl.order.PushFront(b)
+		rl.buckets[rule.key] = elem
 	}
 	return true, 0
 }
 
-func (rl *rateLimiter) pruneAllLocked(cutoff time.Time) {
-	for k, ts := range rl.buckets {
-		active := pruneTimestamps(ts, cutoff)
-		if len(active) == 0 {
-			delete(rl.buckets, k)
-		} else {
-			rl.buckets[k] = active
+func (rl *rateLimiter) evictForInsertLocked(cutoff time.Time) {
+	// Opportunistically drop expired buckets from the LRU tail.
+	for back := rl.order.Back(); back != nil; {
+		b := back.Value.(*rateBucket)
+		if len(b.ts) > 0 && b.ts[len(b.ts)-1].After(cutoff) {
+			break
 		}
+		prev := back.Prev()
+		rl.removeLocked(back)
+		back = prev
 	}
+	// Enforce strict hard cap in O(1) if active buckets still fill capacity.
+	for len(rl.buckets) >= maxRateLimitBuckets {
+		back := rl.order.Back()
+		if back == nil {
+			break
+		}
+		rl.removeLocked(back)
+	}
+}
+
+func (rl *rateLimiter) removeLocked(elem *list.Element) {
+	b := elem.Value.(*rateBucket)
+	delete(rl.buckets, b.key)
+	rl.order.Remove(elem)
 }
 
 func pruneTimestamps(ts []time.Time, cutoff time.Time) []time.Time {
@@ -113,6 +151,18 @@ func pruneTimestamps(ts []time.Time, cutoff time.Time) []time.Time {
 		return nil
 	}
 	return append([]time.Time(nil), ts[idx:]...)
+}
+
+func loginEmailRateKey(rawEmail string) string {
+	norm := strings.ToLower(strings.TrimSpace(rawEmail))
+	if norm == "" {
+		return ""
+	}
+	if len(norm) > maxRawEmailKeyBytes {
+		sum := sha256.Sum256([]byte(norm))
+		return "login:email:sha256:" + hex.EncodeToString(sum[:])
+	}
+	return "login:email:" + norm
 }
 
 func clientIP(r *http.Request) string {
