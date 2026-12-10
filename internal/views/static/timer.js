@@ -50,7 +50,7 @@
     var xhr = evt.detail && evt.detail.xhr;
     if (!xhr) return;
     var s = xhr.status;
-    if (s === 400 || s === 401 || s === 403 || s === 409 || s === 422) {
+    if (s === 400 || s === 401 || s === 403 || s === 409 || s === 422 || s === 429) {
       evt.detail.shouldSwap = true;
       evt.detail.isError = false;
     }

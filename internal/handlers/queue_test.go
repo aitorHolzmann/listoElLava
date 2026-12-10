@@ -242,4 +242,62 @@ func TestQueueHandlers_Integration(t *testing.T) {
 	if forbidRec.Code != http.StatusForbidden {
 		t.Fatalf("non-owner cancel status = %d, want 403", forbidRec.Code)
 	}
+
+	// 9. GET /turns/{id} visibility (X-45a8b9b5f0):
+	// Active turn (betoTurn2 = ready) stays public with Name (Room) only.
+	pubActiveReq := httptest.NewRequest(http.MethodGet, betoTurn2, nil)
+	pubActiveRec := httptest.NewRecorder()
+	router.ServeHTTP(pubActiveRec, pubActiveReq)
+	if pubActiveRec.Code != http.StatusOK || !strings.Contains(pubActiveRec.Body.String(), "Beto Ruiz (3B)") {
+		t.Fatalf("public active GET %s = (%d, %q), want 200 with Beto Ruiz (3B)", betoTurn2, pubActiveRec.Code, pubActiveRec.Body.String())
+	}
+
+	// Advance to next day 06:00 and expire betoTurn2 so we cover all 3 terminal states:
+	// turnLoc (completed), betoTurnLoc (cancelled), betoTurn2 (expired).
+	now = time.Date(2026, 5, 13, 6, 0, 0, 0, loc)
+	if _, err := queueSvc.RunDailyReset(ctx); err != nil {
+		t.Fatalf("RunDailyReset: %v", err)
+	}
+
+	historicalCases := []struct {
+		label string
+		path  string
+	}{
+		{"completed", turnLoc},
+		{"cancelled", betoTurnLoc},
+		{"expired", betoTurn2},
+	}
+	for _, tc := range historicalCases {
+		// Unauthenticated standard GET redirects 303 -> /login without leaking owner label.
+		anonReq := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		anonRec := httptest.NewRecorder()
+		router.ServeHTTP(anonRec, anonReq)
+		if anonRec.Code != http.StatusSeeOther || anonRec.Header().Get("Location") != "/login" {
+			t.Fatalf("unauthenticated %s GET %s = (%d, Location=%q), want (303, /login)", tc.label, tc.path, anonRec.Code, anonRec.Header().Get("Location"))
+		}
+		if strings.Contains(anonRec.Body.String(), "Ana Perez") || strings.Contains(anonRec.Body.String(), "Beto Ruiz") {
+			t.Fatalf("unauthenticated %s GET %s leaked resident name", tc.label, tc.path)
+		}
+
+		// Unauthenticated HTMX GET returns 200 with HX-Redirect: /login.
+		htmxReq := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		htmxReq.Header.Set("HX-Request", "true")
+		htmxRec := httptest.NewRecorder()
+		router.ServeHTTP(htmxRec, htmxReq)
+		if htmxRec.Code != http.StatusOK || htmxRec.Header().Get("HX-Redirect") != "/login" {
+			t.Fatalf("unauthenticated HTMX %s GET %s = (%d, HX-Redirect=%q), want (200, /login)", tc.label, tc.path, htmxRec.Code, htmxRec.Header().Get("HX-Redirect"))
+		}
+
+		// Authenticated resident GET returns 200 with private, no-store.
+		authReq := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		authReq.AddCookie(anaCookie)
+		authRec := httptest.NewRecorder()
+		router.ServeHTTP(authRec, authReq)
+		if authRec.Code != http.StatusOK {
+			t.Fatalf("authenticated %s GET %s status = %d, want 200", tc.label, tc.path, authRec.Code)
+		}
+		if cc := authRec.Header().Get("Cache-Control"); cc != "private, no-store" {
+			t.Fatalf("authenticated %s GET %s Cache-Control = %q, want private, no-store", tc.label, tc.path, cc)
+		}
+	}
 }

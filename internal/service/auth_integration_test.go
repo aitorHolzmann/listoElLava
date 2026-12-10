@@ -246,3 +246,71 @@ func TestAuthAndAdminUsersIntegration(t *testing.T) {
 		t.Fatalf("expired session Authenticate err = %v, want ErrInvalidCredentials", err)
 	}
 }
+
+func TestAuthService_ChangePasswordRevokesActiveSessions(t *testing.T) {
+	store := setupServiceTestDB(t)
+	ctx := context.Background()
+
+	clk := &testClock{now: time.Date(2026, 5, 12, 10, 0, 0, 0, time.UTC)}
+	authSvc := service.NewAuthService(store, clk.Now, "549")
+	adminSvc := service.NewAdminUserService(store, clk.Now, "549")
+
+	if err := authSvc.BootstrapAdmin(ctx, "admin@lavadero.local", "AdminPass123!"); err != nil {
+		t.Fatalf("BootstrapAdmin: %v", err)
+	}
+	adminUser, _, err := authSvc.Login(ctx, "admin@lavadero.local", "AdminPass123!")
+	if err != nil {
+		t.Fatalf("admin Login: %v", err)
+	}
+	mods, err := adminSvc.ListModules(ctx)
+	if err != nil || len(mods) == 0 {
+		t.Fatalf("ListModules: %v", err)
+	}
+	resident, initPass, err := adminSvc.CreateUser(ctx, adminUser, service.CreateUserInput{
+		Name:     "Lucia Paz",
+		Email:    "lucia@example.com",
+		ModuleID: mods[0].ID,
+		Room:     "Hab 5",
+		Role:     domain.RoleResident,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+
+	// Simulate two active sessions (e.g. phone + laptop).
+	_, tok1, err := authSvc.Login(ctx, "lucia@example.com", initPass)
+	if err != nil {
+		t.Fatalf("Login 1: %v", err)
+	}
+	_, tok2, err := authSvc.Login(ctx, "lucia@example.com", initPass)
+	if err != nil {
+		t.Fatalf("Login 2: %v", err)
+	}
+
+	// Rejected ChangePassword must leave active sessions untouched.
+	if err := authSvc.ChangePassword(ctx, resident.ID, "WRONG!", "NewPass123"); !errors.Is(err, domain.ErrInvalidCredentials) {
+		t.Fatalf("wrong current password err = %v, want ErrInvalidCredentials", err)
+	}
+	if _, err := authSvc.Authenticate(ctx, tok1); err != nil {
+		t.Fatalf("tok1 should stay valid after failed ChangePassword: %v", err)
+	}
+
+	// Successful ChangePassword revokes all active sessions atomically.
+	if err := authSvc.ChangePassword(ctx, resident.ID, initPass, "NewPass123"); err != nil {
+		t.Fatalf("ChangePassword: %v", err)
+	}
+	if _, err := authSvc.Authenticate(ctx, tok1); !errors.Is(err, domain.ErrInvalidCredentials) {
+		t.Fatalf("tok1 should be revoked after ChangePassword, got err = %v", err)
+	}
+	if _, err := authSvc.Authenticate(ctx, tok2); !errors.Is(err, domain.ErrInvalidCredentials) {
+		t.Fatalf("tok2 should be revoked after ChangePassword, got err = %v", err)
+	}
+
+	// Old password fails; new password logs in cleanly.
+	if _, _, err := authSvc.Login(ctx, "lucia@example.com", initPass); !errors.Is(err, domain.ErrInvalidCredentials) {
+		t.Fatalf("old password should fail after ChangePassword, got %v", err)
+	}
+	if _, _, err := authSvc.Login(ctx, "lucia@example.com", "NewPass123"); err != nil {
+		t.Fatalf("new password Login err = %v", err)
+	}
+}

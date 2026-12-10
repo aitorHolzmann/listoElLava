@@ -59,6 +59,10 @@ func (h *queueHandler) getTurn(w http.ResponseWriter, r *http.Request) {
 	if viewer, ok := UserFromContext(r.Context()); ok {
 		viewerPtr = &viewer
 	}
+	if detail.Turn.IsTerminal() && viewerPtr == nil {
+		redirectToLogin(w, r)
+		return
+	}
 	props := h.buildTurnDetailProps(r, detail, viewerPtr)
 
 	if isHTMX(r) {
@@ -285,6 +289,9 @@ func writeQueueError(w http.ResponseWriter, logger *slog.Logger, r *http.Request
 		http.Error(w, "la máquina habilita el inicio desde las 08:00", http.StatusUnprocessableEntity)
 	case errors.Is(err, domain.ErrNotInOvertime):
 		http.Error(w, "el turno actual todavía está dentro de su tiempo", http.StatusUnprocessableEntity)
+	case errors.Is(err, domain.ErrNudgeCooldown):
+		w.Header().Set("Retry-After", strconv.Itoa(int(domain.NudgeCooldown.Seconds())))
+		http.Error(w, "ya enviaste un aviso recientemente; esperá unos minutos antes de volver a avisar", http.StatusTooManyRequests)
 	case errors.Is(err, domain.ErrWeeklyQuotaExceeded):
 		http.Error(w, "ya utilizaste tu turno semanal de lavarropas", http.StatusConflict)
 	case errors.Is(err, domain.ErrAlreadyQueuedOnMachine):

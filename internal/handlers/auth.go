@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 
 	"github.com/a-h/templ"
 	"github.com/aitorHolzmann/listoElLava/internal/domain"
@@ -15,10 +16,12 @@ import (
 const sessionCookieMaxAgeSeconds = 30 * 24 * 3600
 
 type authHandler struct {
-	logger        *slog.Logger
-	auth          *service.AuthService
-	notifications *service.NotificationService
-	secureCookies bool
+	logger          *slog.Logger
+	auth            *service.AuthService
+	notifications   *service.NotificationService
+	loginLimiter    *rateLimiter
+	passwordLimiter *rateLimiter
+	secureCookies   bool
 }
 
 func (h *authHandler) getLogin(w http.ResponseWriter, r *http.Request) {
@@ -33,13 +36,29 @@ func (h *authHandler) postLogin(w http.ResponseWriter, r *http.Request) {
 	if !parseFormWithLimit(w, r) {
 		return
 	}
+
+	email := r.FormValue("email")
+	password := r.FormValue("password")
+
+	if h.loginLimiter != nil {
+		rules := []limitRule{{key: "login:ip:" + clientIP(r), max: loginMaxPerIP}}
+		if emailKey := loginEmailRateKey(email); emailKey != "" {
+			rules = append(rules, limitRule{key: emailKey, max: loginMaxPerEmail})
+		}
+		if allowed, retryAfter := h.loginLimiter.allowAll(rules...); !allowed {
+			writeRateLimitExceeded(w, r, retryAfter, func() {
+				renderComponent(w, h.logger, r, http.StatusTooManyRequests, views.LoginPage(views.LoginPageProps{
+					Error: rateLimitExceededMessage,
+				}))
+			})
+			return
+		}
+	}
+
 	if h.auth == nil {
 		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
 		return
 	}
-
-	email := r.FormValue("email")
-	password := r.FormValue("password")
 
 	_, rawToken, err := h.auth.Login(r.Context(), email, password)
 	if err != nil {
@@ -88,6 +107,11 @@ func (h *authHandler) postLogout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	h.clearSessionCookie(w)
+	redirectAfterAuth(w, r, "/login")
+}
+
+func (h *authHandler) clearSessionCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     SessionCookieName,
 		Value:    "",
@@ -97,7 +121,6 @@ func (h *authHandler) postLogout(w http.ResponseWriter, r *http.Request) {
 		Secure:   h.secureCookies,
 		MaxAge:   -1,
 	})
-	redirectAfterAuth(w, r, "/login")
 }
 
 func (h *authHandler) getProfile(w http.ResponseWriter, r *http.Request) {
@@ -154,7 +177,24 @@ func (h *authHandler) postProfilePassword(w http.ResponseWriter, r *http.Request
 		return
 	}
 	user, _ := UserFromContext(r.Context())
-	unread := unreadCountFor(r.Context(), h.logger, r, h.notifications, &user)
+
+	if h.passwordLimiter != nil {
+		rules := []limitRule{
+			{key: "pw:user:" + strconv.FormatInt(user.ID, 10), max: passwordMaxPerUser},
+			{key: "pw:ip:" + clientIP(r), max: passwordMaxPerIP},
+		}
+		if allowed, retryAfter := h.passwordLimiter.allowAll(rules...); !allowed {
+			writeRateLimitExceeded(w, r, retryAfter, func() {
+				unread := unreadCountFor(r.Context(), h.logger, r, h.notifications, &user)
+				renderComponent(w, h.logger, r, http.StatusTooManyRequests, views.ProfilePage(views.ProfilePageProps{
+					User:        user,
+					UnreadCount: unread,
+					Error:       rateLimitExceededMessage,
+				}))
+			})
+			return
+		}
+	}
 
 	err := h.auth.ChangePassword(
 		r.Context(),
@@ -163,6 +203,7 @@ func (h *authHandler) postProfilePassword(w http.ResponseWriter, r *http.Request
 		r.FormValue("new_password"),
 	)
 	if err != nil {
+		unread := unreadCountFor(r.Context(), h.logger, r, h.notifications, &user)
 		status := http.StatusInternalServerError
 		msg := "No se pudo cambiar la contraseña."
 		switch {
@@ -186,11 +227,8 @@ func (h *authHandler) postProfilePassword(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	renderComponent(w, h.logger, r, http.StatusOK, views.ProfilePage(views.ProfilePageProps{
-		User:        user,
-		UnreadCount: unread,
-		Notice:      "Contraseña actualizada.",
-	}))
+	h.clearSessionCookie(w)
+	redirectAfterAuth(w, r, "/login")
 }
 
 func unreadCountFor(ctx context.Context, logger *slog.Logger, r *http.Request, svc *service.NotificationService, viewer *domain.User) int64 {
@@ -209,6 +247,10 @@ func unreadCountFor(ctx context.Context, logger *slog.Logger, r *http.Request, s
 }
 
 func renderComponent(w http.ResponseWriter, logger *slog.Logger, r *http.Request, status int, comp templ.Component) {
+	if _, ok := UserFromContext(r.Context()); ok {
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Vary", "Cookie")
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	if err := comp.Render(r.Context(), w); err != nil {

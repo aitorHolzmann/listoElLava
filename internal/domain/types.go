@@ -78,6 +78,8 @@ const (
 	TimerOvertime     TimerKind = "overtime"
 )
 
+const NudgeCooldown = 5 * time.Minute
+
 var (
 	ErrOutsideOperatingDays       = errors.New("outside operating days (Monday to Friday)")
 	ErrBookingClosed              = errors.New("booking window is closed")
@@ -89,6 +91,7 @@ var (
 	ErrInvalidTransition          = errors.New("invalid turn state transition")
 	ErrMachineNotOpenYet          = errors.New("machine cannot start before 08:00")
 	ErrNotInOvertime              = errors.New("current turn is not in overtime")
+	ErrNudgeCooldown              = errors.New("nudge cooldown active")
 	ErrForbidden                  = errors.New("action forbidden")
 	ErrNotFound                   = errors.New("resource not found")
 	ErrConflict                   = errors.New("state conflict")

@@ -920,6 +920,18 @@ func (s *QueueService) NudgeOvertime(ctx context.Context, actor domain.User, tur
 			return domain.ErrForbidden
 		}
 
+		nowUTC := now.UTC()
+		lastNudge, err := q.GetLatestTurnEventByTurnAndType(ctx, db.GetLatestTurnEventByTurnAndTypeParams{
+			TurnID:    &domTurn.ID,
+			EventType: string(domain.EventNudgeSent),
+		})
+		if err != nil && !db.IsNotFound(err) {
+			return fmt.Errorf("lookup latest nudge event: %w", err)
+		}
+		if err == nil && nowUTC.Sub(lastNudge.OccurredAt.UTC()) < domain.NudgeCooldown {
+			return domain.ErrNudgeCooldown
+		}
+
 		overtimeMins := int(domTurn.TimerDuration(now) / time.Minute)
 		if overtimeMins < 1 {
 			overtimeMins = 1
@@ -932,7 +944,6 @@ func (s *QueueService) NudgeOvertime(ctx context.Context, actor domain.User, tur
 		domOwner := dbUserToDomain(ownerRow)
 		ownerLabel := domain.FormatPublicLabel(domOwner.Name, domOwner.Room)
 		msg := notify.OvertimeNudgeMessage(domMachine.Name, domModule.Name, overtimeMins)
-		nowUTC := now.UTC()
 
 		if err := sendNotificationInTx(ctx, s.notifier, q, notify.EventNotification{
 			UserID:     domOwner.ID,

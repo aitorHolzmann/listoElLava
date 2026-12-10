@@ -97,6 +97,12 @@ func TestAuthHandlers_GuardsCSRFAndBodyLimit(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), `action="/login"`) {
 			t.Fatalf("login page missing form action: %q", rec.Body.String())
 		}
+		if !strings.Contains(rec.Body.String(), `<link rel="icon" href="data:,">`) {
+			t.Fatalf("layout missing inline data favicon link: %q", rec.Body.String())
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc == "private, no-store" {
+			t.Fatalf("unauthenticated GET /login should not set authenticated Cache-Control, got %q", cc)
+		}
 	})
 
 	guardPaths := []string{"/profile", "/admin"}
@@ -296,13 +302,38 @@ func TestAuthAndAdminHandlers_Integration(t *testing.T) {
 		t.Fatalf("missing maria session cookie")
 	}
 
-	// Maria GET /profile.
+	// Maria GET /profile sets private, no-store + Vary: Cookie.
 	profReq := httptest.NewRequest(http.MethodGet, "/profile", nil)
 	profReq.AddCookie(mariaCookie)
 	profRec := httptest.NewRecorder()
 	router.ServeHTTP(profRec, profReq)
 	if profRec.Code != http.StatusOK || !strings.Contains(profRec.Body.String(), "Maria Gomez") {
 		t.Fatalf("GET /profile = (%d, %q)", profRec.Code, profRec.Body.String())
+	}
+	if cc := profRec.Header().Get("Cache-Control"); cc != "private, no-store" {
+		t.Fatalf("authenticated GET /profile Cache-Control = %q, want %q", cc, "private, no-store")
+	}
+	if vary := profRec.Header().Get("Vary"); vary != "Cookie" {
+		t.Fatalf("authenticated GET /profile Vary = %q, want %q", vary, "Cookie")
+	}
+
+	// Open a second session for Maria to verify ChangePassword revokes ALL sessions.
+	mariaSecondLoginReq := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(mariaLoginForm.Encode()))
+	mariaSecondLoginReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	mariaSecondLoginRec := httptest.NewRecorder()
+	router.ServeHTTP(mariaSecondLoginRec, mariaSecondLoginReq)
+	if mariaSecondLoginRec.Code != http.StatusSeeOther {
+		t.Fatalf("maria second login status = %d, want 303", mariaSecondLoginRec.Code)
+	}
+	var mariaSecondCookie *http.Cookie
+	for _, c := range mariaSecondLoginRec.Result().Cookies() {
+		if c.Name == handlers.SessionCookieName {
+			mariaSecondCookie = c
+			break
+		}
+	}
+	if mariaSecondCookie == nil {
+		t.Fatalf("missing maria second session cookie")
 	}
 
 	// Maria POST /profile.
@@ -327,15 +358,87 @@ func TestAuthAndAdminHandlers_Integration(t *testing.T) {
 		t.Fatalf("POST /profile/password wrong current status = %d, want 401", badPwRec.Code)
 	}
 
-	// Maria POST /profile/password succeeds with valid current password.
+	// Maria POST /profile/password succeeds, clears cookie, revokes all sessions, and redirects to /login.
 	pwForm := url.Values{"current_password": {mariaInitialPass}, "new_password": {"MariaNewPass1"}}
 	pwReq := httptest.NewRequest(http.MethodPost, "/profile/password", strings.NewReader(pwForm.Encode()))
 	pwReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	pwReq.AddCookie(mariaCookie)
 	pwRec := httptest.NewRecorder()
 	router.ServeHTTP(pwRec, pwReq)
-	if pwRec.Code != http.StatusOK {
-		t.Fatalf("POST /profile/password status = %d, body = %s", pwRec.Code, pwRec.Body.String())
+	if pwRec.Code != http.StatusSeeOther || pwRec.Header().Get("Location") != "/login" {
+		t.Fatalf("POST /profile/password = (%d, Location=%q), want (303, /login)", pwRec.Code, pwRec.Header().Get("Location"))
+	}
+	var pwClearedCookie bool
+	for _, c := range pwRec.Result().Cookies() {
+		if c.Name == handlers.SessionCookieName && c.MaxAge < 0 {
+			pwClearedCookie = true
+		}
+	}
+	if !pwClearedCookie {
+		t.Fatalf("POST /profile/password did not clear session cookie")
+	}
+
+	// Both old sessions for Maria must now be rejected.
+	for i, oldCookie := range []*http.Cookie{mariaCookie, mariaSecondCookie} {
+		chkReq := httptest.NewRequest(http.MethodGet, "/profile", nil)
+		chkReq.AddCookie(oldCookie)
+		chkRec := httptest.NewRecorder()
+		router.ServeHTTP(chkRec, chkReq)
+		if chkRec.Code != http.StatusSeeOther || chkRec.Header().Get("Location") != "/login" {
+			t.Fatalf("old maria session #%d still accepted after password change: status=%d", i+1, chkRec.Code)
+		}
+	}
+
+	// Maria logs in with new password, then tests HTMX password change redirect too.
+	mariaReloginForm := url.Values{"email": {"maria@example.com"}, "password": {"MariaNewPass1"}}
+	mariaReloginReq := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(mariaReloginForm.Encode()))
+	mariaReloginReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	mariaReloginRec := httptest.NewRecorder()
+	router.ServeHTTP(mariaReloginRec, mariaReloginReq)
+	if mariaReloginRec.Code != http.StatusSeeOther {
+		t.Fatalf("maria relogin status = %d, want 303", mariaReloginRec.Code)
+	}
+	mariaCookie = nil
+	for _, c := range mariaReloginRec.Result().Cookies() {
+		if c.Name == handlers.SessionCookieName {
+			mariaCookie = c
+			break
+		}
+	}
+	if mariaCookie == nil {
+		t.Fatalf("missing maria fresh session cookie after relogin")
+	}
+
+	// HTMX POST /profile/password returns 200 with HX-Redirect: /login and clears cookie.
+	htmxPwForm := url.Values{"current_password": {"MariaNewPass1"}, "new_password": {"MariaNewPass2"}}
+	htmxPwReq := httptest.NewRequest(http.MethodPost, "/profile/password", strings.NewReader(htmxPwForm.Encode()))
+	htmxPwReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	htmxPwReq.Header.Set("HX-Request", "true")
+	htmxPwReq.AddCookie(mariaCookie)
+	htmxPwRec := httptest.NewRecorder()
+	router.ServeHTTP(htmxPwRec, htmxPwReq)
+	if htmxPwRec.Code != http.StatusOK || htmxPwRec.Header().Get("HX-Redirect") != "/login" {
+		t.Fatalf("HTMX POST /profile/password = (%d, HX-Redirect=%q), want (200, /login)", htmxPwRec.Code, htmxPwRec.Header().Get("HX-Redirect"))
+	}
+
+	// Re-login with MariaNewPass2 for subsequent admin-block & reset-password checks.
+	mariaRelogin2Form := url.Values{"email": {"maria@example.com"}, "password": {"MariaNewPass2"}}
+	mariaRelogin2Req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(mariaRelogin2Form.Encode()))
+	mariaRelogin2Req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	mariaRelogin2Rec := httptest.NewRecorder()
+	router.ServeHTTP(mariaRelogin2Rec, mariaRelogin2Req)
+	if mariaRelogin2Rec.Code != http.StatusSeeOther {
+		t.Fatalf("maria relogin 2 status = %d, want 303", mariaRelogin2Rec.Code)
+	}
+	mariaCookie = nil
+	for _, c := range mariaRelogin2Rec.Result().Cookies() {
+		if c.Name == handlers.SessionCookieName {
+			mariaCookie = c
+			break
+		}
+	}
+	if mariaCookie == nil {
+		t.Fatalf("missing maria fresh session cookie after relogin 2")
 	}
 
 	// Maria blocked from /admin routes with 403.

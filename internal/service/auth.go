@@ -206,17 +206,22 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID int64, currentP
 		return fmt.Errorf("hash new password: %w", err)
 	}
 
-	rows, err := s.store.Queries().UpdateUserPassword(ctx, db.UpdateUserPasswordParams{
-		ID:           userID,
-		PasswordHash: newHash,
+	return s.store.InTx(ctx, func(q *db.Queries) error {
+		rows, err := q.UpdateUserPassword(ctx, db.UpdateUserPasswordParams{
+			ID:           userID,
+			PasswordHash: newHash,
+		})
+		if err != nil {
+			return fmt.Errorf("update password: %w", err)
+		}
+		if rows == 0 {
+			return domain.ErrNotFound
+		}
+		if _, err := q.DeleteSessionsByUserID(ctx, userID); err != nil {
+			return fmt.Errorf("revoke sessions: %w", err)
+		}
+		return nil
 	})
-	if err != nil {
-		return fmt.Errorf("update password: %w", err)
-	}
-	if rows == 0 {
-		return domain.ErrNotFound
-	}
-	return nil
 }
 
 func dbUserToDomain(u db.User) domain.User {
